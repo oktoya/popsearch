@@ -336,6 +336,9 @@ const historyPanel = initHistoryPanel({
     }
     const t = conv.title.length > 30 ? conv.title.slice(0, 30) + "…" : conv.title;
     input.placeholder = `「${t}」에 이어서 질문`;
+    input.focus();
+    const n = input.value.length;
+    input.setSelectionRange(n, n);
   },
   onDeleted: (id) => {
     if (conversationId === id) conversationId = null;
