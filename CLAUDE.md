@@ -6,3 +6,4 @@
 - 빌드 확인: `npm run build` (프론트), `cargo check --manifest-path src-tauri/Cargo.toml` (Rust).
 - 실행: `npm run tauri dev`. GUI 동작(단축키·창)은 실행해서 확인한다.
 - 플랫폼별 코드는 `#[cfg(target_os = ...)]`로 나누고, Windows 동작을 먼저 완성한다. macOS 경로도 컴파일되도록 둔다.
+- 릴리스: Windows 파일은 Windows PC에서, macOS 파일(`PopSearch_<버전>_aarch64_macos.zip`)은 맥에서 빌드해 같은 GitHub 릴리스에 올린다. 릴리스 설명을 고칠 때는 먼저 `gh release view <태그>`로 기존 내용을 읽고 그 위에서 고친다. 다른 PC가 넣은 항목(macOS 다운로드 안내, 맥 수정 사항 등)은 지우지 않는다.
