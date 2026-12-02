@@ -539,6 +539,10 @@ table.has-copy > .block-copy {
   padding: 0 12px 12px;
 }
 
+#history-list:focus {
+  outline: none;
+}
+
 .history-item {
   position: relative;
   padding: 8px 8px;
@@ -546,8 +550,10 @@ table.has-copy > .block-copy {
   cursor: pointer;
 }
 
-.history-item:hover {
+.history-item:hover,
+.history-item:focus {
   background: var(--q-bg);
+  outline: none;
 }
 
 .history-item-delete {
@@ -571,7 +577,8 @@ table.has-copy > .block-copy {
   background: rgba(229, 72, 77, 0.15);
 }
 
-.history-item:hover .history-item-delete {
+.history-item:hover .history-item-delete,
+.history-item:focus .history-item-delete {
   display: block;
 }
 

@@ -76,6 +76,7 @@ export function initHistoryPanel(opts: {
     items.forEach((it) => {
       const row = document.createElement("div");
       row.className = "history-item";
+      row.tabIndex = 0;
       const title = document.createElement("div");
       title.className = "history-title";
       title.textContent = it.title;
@@ -85,6 +86,7 @@ export function initHistoryPanel(opts: {
       const del = document.createElement("button");
       del.className = "history-item-delete";
       del.type = "button";
+      del.tabIndex = -1;
       del.title = "삭제";
       del.textContent = "✕";
       del.addEventListener("click", async (e) => {
@@ -102,6 +104,24 @@ export function initHistoryPanel(opts: {
       row.appendChild(meta);
       row.appendChild(del);
       row.addEventListener("click", () => openConversation(it.id));
+      row.addEventListener("keydown", (e) => {
+        if (e.target !== row) return;
+        if (e.key === "Enter") {
+          e.preventDefault();
+          openConversation(it.id);
+        } else if (e.key === "ArrowDown") {
+          const next = row.nextElementSibling as HTMLElement | null;
+          if (next) {
+            e.preventDefault();
+            next.focus();
+          }
+        } else if (e.key === "ArrowUp") {
+          e.preventDefault();
+          const prev = row.previousElementSibling as HTMLElement | null;
+          if (prev) prev.focus();
+          else search.focus();
+        }
+      });
       list.appendChild(row);
     });
   }
@@ -152,6 +172,18 @@ export function initHistoryPanel(opts: {
   btn.addEventListener("click", () => {
     if (isOpen()) close();
     else open();
+  });
+
+  list.tabIndex = -1;
+
+  search.addEventListener("keydown", (e) => {
+    if (e.key !== "ArrowDown" || e.isComposing || e.keyCode === 229) return;
+    if (e.ctrlKey || e.shiftKey || e.altKey || e.metaKey) return;
+    const first = list.querySelector(".history-item") as HTMLElement | null;
+    if (first) {
+      e.preventDefault();
+      first.focus();
+    }
   });
 
   search.addEventListener("input", () => {
