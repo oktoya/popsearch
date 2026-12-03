@@ -1,6 +1,7 @@
 mod history;
 mod keyhook;
 mod office;
+mod og;
 mod provider_cli;
 mod selection;
 mod settings;
@@ -360,6 +361,7 @@ pub fn run() {
         ))
         .invoke_handler(tauri::generate_handler![
             hide_window,
+            og::page_og_image,
             set_suppress_hide,
             ask,
             extract_office,
@@ -404,6 +406,23 @@ pub fn run() {
         .setup(|app| {
             #[cfg(target_os = "macos")]
             app.set_activation_policy(tauri::ActivationPolicy::Accessory);
+
+            #[cfg(windows)]
+            if let Some(main_win) = app.get_webview_window("main") {
+                let _ = main_win.with_webview(|wv| {
+                    use webview2_com::Microsoft::Web::WebView2::Win32::ICoreWebView2Settings3;
+                    use windows_core::Interface;
+                    unsafe {
+                        if let Ok(core) = wv.controller().CoreWebView2() {
+                            if let Ok(settings) = core.Settings() {
+                                if let Ok(s3) = settings.cast::<ICoreWebView2Settings3>() {
+                                    let _ = s3.SetAreBrowserAcceleratorKeysEnabled(false);
+                                }
+                            }
+                        }
+                    }
+                });
+            }
 
             #[cfg(target_os = "macos")]
             if let Some(main_win) = app.get_webview_window("main") {

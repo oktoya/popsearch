@@ -482,11 +482,56 @@ function addPreviews(answer: HTMLElement) {
       cards.push(card);
     }
   });
-  if (cards.length === 0) return;
-  const strip = document.createElement("div");
-  strip.className = "preview-strip";
-  cards.forEach((c) => strip.appendChild(c));
-  answer.after(strip);
+  let strip: HTMLElement | null = null;
+  if (cards.length > 0) {
+    strip = document.createElement("div");
+    strip.className = "preview-strip";
+    cards.forEach((c) => strip!.appendChild(c));
+    answer.after(strip);
+  }
+  let pages = 0;
+  answer.querySelectorAll("a").forEach((a) => {
+    const href = a.href;
+    if (pages >= 4 || !href || seen.has(href)) return;
+    if (classifyLink(href) !== null) return;
+    let u: URL;
+    try {
+      u = new URL(href);
+    } catch (_) {
+      return;
+    }
+    if (u.protocol !== "http:" && u.protocol !== "https:") return;
+    if (u.pathname.startsWith("/search")) return;
+    seen.add(href);
+    pages++;
+    const label = (a.textContent || "").trim();
+    invoke<string | null>("page_og_image", { url: href })
+      .then((imgUrl) => {
+        if (!imgUrl || !answer.isConnected) return;
+        if (inline.has(imgUrl)) return;
+        if (strip && Array.from(strip.querySelectorAll("img")).some((i) => i.src === imgUrl)) return;
+        const domain = sourceDomain(href);
+        const card = document.createElement("div");
+        card.className = "preview-card preview-og";
+        card.dataset.url = href;
+        const img = document.createElement("img");
+        img.src = imgUrl;
+        img.loading = "lazy";
+        img.addEventListener("error", () => card.remove());
+        const cap = document.createElement("div");
+        cap.className = "preview-caption";
+        cap.textContent = `${label && label !== href ? label : domain} — ${domain}`;
+        card.appendChild(img);
+        card.appendChild(cap);
+        if (!strip) {
+          strip = document.createElement("div");
+          strip.className = "preview-strip";
+          answer.after(strip);
+        }
+        strip.appendChild(card);
+      })
+      .catch(() => {});
+  });
 }
 
 function sourceDomain(url: string): string {

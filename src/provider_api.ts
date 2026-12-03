@@ -164,7 +164,7 @@ export async function askApi(
         {
           type: model === "haiku" ? "web_fetch_20250910" : "web_fetch_20260209",
           name: "web_fetch",
-          max_uses: 3,
+          max_uses: 5,
         },
       ];
     }
