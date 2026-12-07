@@ -12,6 +12,7 @@ import { initHistoryPanel, type ConversationDetail } from "./history";
 const IS_MAC = navigator.userAgent.includes("Mac");
 if (IS_MAC) document.getElementById("history-btn")?.setAttribute("title", "기록 (Cmd+H)");
 const input = document.getElementById("query") as HTMLTextAreaElement;
+const micBtn = document.getElementById("mic-btn") as HTMLButtonElement;
 const results = document.getElementById("results") as HTMLDivElement;
 
 const chips = document.getElementById("chips") as HTMLDivElement;
@@ -1033,6 +1034,52 @@ input.addEventListener("keydown", (e) => {
   if (e.shiftKey) return;
   e.preventDefault();
   submitQuery(forceWeb);
+});
+
+// --- Voice input (OS dictation). The engine is only touched in startDictationEngine. ---
+let micPressedTimer = 0;
+let micSuppressTimer = 0;
+
+function startDictationEngine() {
+  return invoke("start_dictation");
+}
+
+async function updateMicVisibility() {
+  try {
+    const devices = await navigator.mediaDevices.enumerateDevices();
+    micBtn.hidden = !devices.some((d) => d.kind === "audioinput");
+  } catch {
+    micBtn.hidden = false;
+  }
+}
+
+if (IS_MAC) micBtn.setAttribute("title", "음성 입력 (받아쓰기)");
+updateMicVisibility();
+try {
+  navigator.mediaDevices.addEventListener("devicechange", updateMicVisibility);
+} catch {
+  // mediaDevices unavailable: the button stays visible.
+}
+
+micBtn.addEventListener("mousedown", (e) => e.preventDefault());
+micBtn.addEventListener("click", async () => {
+  if (input.disabled) return;
+  input.focus();
+  input.setSelectionRange(input.value.length, input.value.length);
+  micBtn.classList.add("pressed");
+  clearTimeout(micPressedTimer);
+  micPressedTimer = window.setTimeout(() => micBtn.classList.remove("pressed"), 600);
+  invoke("set_suppress_hide", { value: true });
+  try {
+    await startDictationEngine();
+  } catch {
+    // ignore
+  } finally {
+    clearTimeout(micSuppressTimer);
+    micSuppressTimer = window.setTimeout(() => {
+      invoke("set_suppress_hide", { value: false });
+    }, 2000);
+  }
 });
 
 let escHidePending = false;

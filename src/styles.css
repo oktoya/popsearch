@@ -66,6 +66,7 @@ body {
   border-bottom: 1px solid var(--border);
 }
 
+#mic-btn,
 #history-btn,
 #settings-btn {
   flex: none;
@@ -511,6 +512,33 @@ table.has-copy > .block-copy {
 
 #history-btn {
   margin-right: 0;
+}
+
+#mic-btn {
+  margin-right: 0;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--fg);
+  opacity: 0.7;
+}
+
+#mic-btn:hover {
+  opacity: 1;
+}
+
+#mic-btn .mic-icon {
+  display: block;
+}
+
+#mic-btn[hidden] {
+  display: none;
+}
+
+#mic-btn.pressed {
+  color: var(--q-bubble-edge);
+  opacity: 1;
+  transition: color 0.15s, opacity 0.15s;
 }
 
 #model-pill {

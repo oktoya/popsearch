@@ -1,6 +1,6 @@
 [package]
 name = "popsearch"
-version = "1.0.1"
+version = "1.0.2"
 description = "PopSearch - AI search popup"
 authors = []
 edition = "2024"
@@ -39,7 +39,7 @@ arboard = "3"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 objc2 = "0.6.5"
-objc2-app-kit = { version = "0.3.2", features = ["NSRunningApplication", "NSWindow", "NSResponder", "NSPanel"] }
+objc2-app-kit = { version = "0.3.2", features = ["NSRunningApplication", "NSWindow", "NSResponder", "NSPanel", "NSApplication"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = ["Win32_UI_Input_KeyboardAndMouse", "Win32_Foundation", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Threading", "Win32_UI_WindowsAndMessaging"] }

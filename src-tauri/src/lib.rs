@@ -1,3 +1,4 @@
+mod dictation;
 mod history;
 mod keyhook;
 mod office;
@@ -363,6 +364,7 @@ pub fn run() {
             hide_window,
             og::page_og_image,
             set_suppress_hide,
+            dictation::start_dictation,
             ask,
             extract_office,
             new_conversation,
