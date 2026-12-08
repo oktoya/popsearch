@@ -120,3 +120,4 @@ Target files: `src/main.ts`, `src/styles.css`, `SPEC.md`
 
 ## 1단계 직접 수정 (맥 버튼 설명)
 - `src/main.ts`: macOS 마이크 버튼 title을 "음성 입력 (받아쓰기)" → "음성 입력 (🎤 키 또는 Control 두 번)"으로(사용자 결정 A안: 맥은 시스템 받아쓰기 단축키를 그대로 씀, 앱 전용 단축키 없음). `README.md` 음성 입력 항목에 맥 받아쓰기 단축키 안내 추가. 동작 변경 없음.
+- 이모지 정정: 실제 버튼은 선 아이콘이라 `🎤` 이모지를 문구에서 뺌 — 맥 버튼 title "음성 입력 (마이크 키 또는 Control 두 번)", README "키보드의 마이크 키". README 음성 입력 항목에는 버튼과 같은 선 아이콘 그림(`docs/images/mic-light.svg`/`mic-dark.svg`, GitHub 밝은·어두운 테마용 `<picture>`)을 넣음(사용자 선택). 릴리스 v1.0.2 설명의 맥 항목 문구도 정정.
