@@ -36,7 +36,7 @@
   - 이미지(png, jpg, gif, webp), PDF, 텍스트 파일(md, txt, csv, json, 코드 등)은 그대로 보냅니다.
   - 워드·엑셀·파워포인트·한글(`.docx` `.xlsx` `.pptx` `.hwpx`)은 앱이 글과 표만 뽑아서 보냅니다. 그림과 서식은 빠집니다.
   - `.doc` `.xls` `.hwp` 같은 예전 형식은 지원하지 않습니다.
-- **음성 입력**: 입력창 오른쪽의 마이크 버튼(<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/mic-dark.svg"><img src="docs/images/mic-light.svg" height="16" alt="마이크 버튼" align="top"></picture>)으로 음성 입력(Windows `Win+H` / macOS 받아쓰기 사용, 마이크가 있을 때만 표시). macOS는 받아쓰기 단축키(키보드의 마이크 키 또는 `Control` 두 번 — 시스템 설정 → 키보드 → 받아쓰기에서 변경)로도 켤 수 있습니다.
+- **음성 입력**: 입력창 오른쪽의 마이크 버튼(<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/mic-dark.svg"><img src="docs/images/mic-light.svg" height="18" alt="마이크 버튼"></picture>)으로 음성 입력(Windows `Win+H` / macOS 받아쓰기 사용, 마이크가 있을 때만 표시). macOS는 받아쓰기 단축키(키보드의 마이크 키 또는 `Control` 두 번 — 시스템 설정 → 키보드 → 받아쓰기에서 변경)로도 켤 수 있습니다.
 - **선택한 텍스트 가져오기**: 다른 앱에서 글을 선택한 채 단축키를 누르면 그 글이 입력창에 들어갑니다. 글과 그림을 함께 선택하면 그림도 첨부됩니다. ([아래 주의 사항](#선택한-텍스트-가져오기에-대해) 참고)
 - **로그인 시 자동 실행** (설정에서 끌 수 있음)
 
