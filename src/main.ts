@@ -1053,7 +1053,7 @@ async function updateMicVisibility() {
   }
 }
 
-if (IS_MAC) micBtn.setAttribute("title", "음성 입력 (받아쓰기)");
+if (IS_MAC) micBtn.setAttribute("title", "음성 입력 (🎤 키 또는 Control 두 번)");
 updateMicVisibility();
 try {
   navigator.mediaDevices.addEventListener("devicechange", updateMicVisibility);
