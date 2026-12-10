@@ -312,18 +312,129 @@ function buildAnswerMeta(model: string, web: boolean): HTMLDivElement {
 
 const DEFAULT_PLACEHOLDER = "무엇이든 물어보세요";
 
+// Sticky question: one zero-height sticky overlay per scroll container shows the
+// question of the turn currently being read. Questions themselves never move.
+const stickyUpdaters = new Map<HTMLElement, () => void>();
+
+function initStickyQuestion(container: HTMLElement) {
+  const overlay = document.createElement("div");
+  overlay.className = "sticky-q";
+  const box = document.createElement("div");
+  box.className = "sticky-q-box";
+  box.hidden = true;
+  overlay.appendChild(box);
+  let curTurn: Element | null = null;
+  let raf = 0;
+  let animRaf = 0;
+
+  function ensureOverlay() {
+    if (container.firstElementChild !== overlay) container.prepend(overlay);
+  }
+
+  function update() {
+    ensureOverlay();
+    const refTop = overlay.getBoundingClientRect().top;
+    const turns = Array.from(container.querySelectorAll(":scope > .turn"));
+    let cur: Element | null = null;
+    let next: Element | null = null;
+    for (let i = 0; i < turns.length; i++) {
+      const q = turns[i].firstElementChild as HTMLElement | null;
+      if (q && q.getBoundingClientRect().top < refTop - 1) {
+        cur = turns[i];
+        next = turns[i + 1] ?? null;
+      } else {
+        break;
+      }
+    }
+    if (!cur || cur.getBoundingClientRect().bottom < refTop) {
+      box.hidden = true;
+      curTurn = null;
+      return;
+    }
+    if (cur !== curTurn || box.hidden) {
+      const q = cur.firstElementChild as HTMLElement;
+      const label = q.lastElementChild as HTMLElement | null;
+      const text = (label?.textContent ?? "").trim();
+      box.textContent = text === "" ? "(이미지·파일 첨부)" : text;
+      curTurn = cur;
+    }
+    box.hidden = false;
+    const boxHeight = box.offsetHeight;
+    let shift = 0;
+    if (next) {
+      const nextTop = next.getBoundingClientRect().top;
+      if (nextTop - refTop < boxHeight) shift = boxHeight - (nextTop - refTop);
+    }
+    box.style.transform = shift > 0 ? `translateY(-${shift}px)` : "translateY(0)";
+  }
+
+  function schedule() {
+    if (raf) return;
+    raf = requestAnimationFrame(() => {
+      raf = 0;
+      update();
+    });
+  }
+
+  function cancelAnim() {
+    if (animRaf) {
+      cancelAnimationFrame(animRaf);
+      animRaf = 0;
+    }
+  }
+
+  box.addEventListener("click", (e) => {
+    e.stopPropagation();
+    if (!curTurn) return;
+    const q = curTurn.firstElementChild as HTMLElement | null;
+    if (!q) return;
+    cancelAnim();
+    const start = container.scrollTop;
+    const target = Math.max(
+      0,
+      start + (q.getBoundingClientRect().top - overlay.getBoundingClientRect().top),
+    );
+    if (window.matchMedia("(prefers-reduced-motion: reduce)").matches) {
+      container.scrollTop = target;
+      return;
+    }
+    const t0 = performance.now();
+    const step = (now: number) => {
+      const p = Math.min(1, (now - t0) / 200);
+      const eased = 1 - Math.pow(1 - p, 3);
+      container.scrollTop = start + (target - start) * eased;
+      animRaf = p < 1 ? requestAnimationFrame(step) : 0;
+    };
+    animRaf = requestAnimationFrame(step);
+  });
+
+  container.addEventListener("scroll", schedule, { passive: true });
+  container.addEventListener("wheel", cancelAnim, { passive: true });
+  container.addEventListener("touchstart", cancelAnim, { passive: true });
+  window.addEventListener("resize", schedule);
+  stickyUpdaters.set(container, schedule);
+}
+
+function refreshSticky(container: HTMLElement) {
+  stickyUpdaters.get(container)?.();
+}
+
 function renderMessages(body: HTMLElement, conv: ConversationDetail) {
   conv.messages.forEach((m) => {
     const a = document.createElement("div");
     a.className = "answer";
     a.innerHTML = renderMarkdown(m.answer);
-    body.appendChild(buildQuestion(m.question, m.images));
-    body.appendChild(buildAnswerMeta(m.model, m.web));
-    body.appendChild(a);
+    const turn = document.createElement("div");
+    turn.className = "turn";
+    turn.appendChild(buildQuestion(m.question, m.images));
+    turn.appendChild(buildAnswerMeta(m.model, m.web));
+    turn.appendChild(a);
+    body.appendChild(turn);
     addCopyButtons(a);
     addPreviews(a);
     addSources(a, m.sources ?? []);
   });
+  refreshSticky(body);
 }
 
 const historyPanel = initHistoryPanel({
@@ -602,9 +713,13 @@ function send(text: string, model: ModelKey, forceWeb = false) {
   };
   const a = document.createElement("div");
   a.className = "answer";
-  results.appendChild(q);
-  results.appendChild(buildAnswerMeta(model, web));
-  results.appendChild(a);
+  const turn = document.createElement("div");
+  turn.className = "turn";
+  turn.appendChild(q);
+  turn.appendChild(buildAnswerMeta(model, web));
+  turn.appendChild(a);
+  results.appendChild(turn);
+  refreshSticky(results);
   currentAnswer = a;
   currentRaw = "";
   input.value = "";
@@ -887,6 +1002,8 @@ async function onResultsClick(e: MouseEvent) {
 }
 results.addEventListener("click", onResultsClick);
 document.getElementById("history-view-body")!.addEventListener("click", onResultsClick);
+initStickyQuestion(results);
+initStickyQuestion(document.getElementById("history-view-body")!);
 
 async function resetAll() {
   showStatus(null);

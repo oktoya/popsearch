@@ -192,6 +192,41 @@ body {
   word-break: break-word;
 }
 
+.sticky-q {
+  position: sticky;
+  top: -16px; /* cancel the scroll container's 16px top padding: stick flush to the top edge */
+  height: 0;
+  z-index: 5;
+}
+
+.sticky-q-box {
+  position: absolute;
+  top: 0;
+  left: 0;
+  right: 0;
+  background: linear-gradient(var(--q-bubble-bg), var(--q-bubble-bg)), var(--bg);
+  border-left: 3px solid var(--q-bubble-edge);
+  border-radius: 0 0 8px 8px;
+  padding: 4px 12px;
+  box-shadow: 0 2px 6px rgba(0, 0, 0, 0.2);
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  cursor: pointer;
+  overflow: hidden;
+}
+
+.sticky-q-box:hover {
+  white-space: pre-wrap;
+  word-break: break-word;
+  text-overflow: clip;
+  max-height: 60vh;
+  overflow-y: auto;
+}
+
+.sticky-q-box[hidden] {
+  display: none;
+}
+
 .answer {
   word-break: break-word;
   line-height: 1.5;
