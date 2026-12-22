@@ -6,7 +6,7 @@ import { copyAnswer, copyBlock, copyCodeBlock, flashCopied } from "./copy";
 import { askApi, resetConversation, type ModelKey, type Source } from "./provider_api";
 import { fileToAttachment, rawImageToAttachment, MAX_ATTACHMENTS, type Attachment } from "./images";
 import { initSettingsPanel, loadSettings, capturingHotkey, type Settings } from "./settings";
-import { normalizeFences } from "./export";
+import { normalizeFences, modelDisplayName } from "./export";
 import { initHistoryPanel, type ConversationDetail } from "./history";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
@@ -302,11 +302,14 @@ function buildQuestion(
   return q;
 }
 
-function buildAnswerMeta(model: string, web: boolean): HTMLDivElement {
-  const names: Record<string, string> = { haiku: "Haiku", sonnet: "Sonnet", opus: "Opus" };
+function answerMetaText(model: string, web: boolean, modelId?: string | null): string {
+  return modelDisplayName(model, modelId) + (web ? " · 🌐 웹 검색" : "");
+}
+
+function buildAnswerMeta(model: string, web: boolean, modelId?: string | null): HTMLDivElement {
   const el = document.createElement("div");
   el.className = "answer-meta";
-  el.textContent = (names[model] ?? model) + (web ? " · 🌐 웹 검색" : "");
+  el.textContent = answerMetaText(model, web, modelId);
   return el;
 }
 
@@ -427,7 +430,7 @@ function renderMessages(body: HTMLElement, conv: ConversationDetail) {
     const turn = document.createElement("div");
     turn.className = "turn";
     turn.appendChild(buildQuestion(m.question, m.images));
-    turn.appendChild(buildAnswerMeta(m.model, m.web));
+    turn.appendChild(buildAnswerMeta(m.model, m.web, m.model_id));
     turn.appendChild(a);
     body.appendChild(turn);
     addCopyButtons(a);
@@ -729,7 +732,7 @@ function send(text: string, model: ModelKey, forceWeb = false) {
   input.disabled = true;
   scrollToBottom();
   if (settings.provider === "api") {
-    askApi(providerText, atts, web, model, {
+    askApi(providerText, atts, web, model, settings.api_model_version ?? "auto", {
       onChunk,
       onDone,
       onError,
@@ -839,7 +842,7 @@ function onChunk(text: string) {
   scheduleRender();
 }
 
-async function onDone(sources: Source[] = []) {
+async function onDone(sources: Source[] = [], modelId?: string | null) {
   showStatus(null);
   cancelPendingRender();
   if (currentAnswer) {
@@ -852,6 +855,10 @@ async function onDone(sources: Source[] = []) {
   const save = pendingSave;
   pendingSave = null;
   if (save) {
+    const meta = currentAnswer?.previousElementSibling;
+    if (meta?.classList.contains("answer-meta")) {
+      meta.textContent = answerMetaText(save.model, save.web, modelId);
+    }
     transcript.push({
       question: save.text,
       answer: currentRaw,
@@ -871,6 +878,7 @@ async function onDone(sources: Source[] = []) {
         answer: currentRaw,
         sources,
         web: save.web,
+        modelId: modelId ?? null,
       });
       if (epoch === convEpoch) conversationId = id;
     } catch (_) {
@@ -956,7 +964,7 @@ function renderLoginPrompt(el: HTMLElement, original: string) {
 
 listen<{ text: string }>("popsearch://chunk", (e) => onChunk(e.payload.text));
 listen<{ text: string | null }>("popsearch://status", (e) => showStatus(e.payload.text));
-listen("popsearch://done", () => onDone());
+listen<{ model?: string | null }>("popsearch://done", (e) => onDone([], e.payload?.model));
 listen<{ message: string }>("popsearch://error", (e) => onError(e.payload.message));
 
 async function onResultsClick(e: MouseEvent) {

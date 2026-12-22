@@ -9,6 +9,7 @@ export interface HistoryMessage {
   model: string;
   sources: Source[];
   web: boolean;
+  model_id?: string | null;
 }
 
 export interface ConversationDetail {

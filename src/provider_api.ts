@@ -4,7 +4,7 @@ import type { Attachment } from "./images";
 
 export interface ApiHandlers {
   onChunk: (text: string) => void;
-  onDone: (sources?: Source[]) => void;
+  onDone: (sources?: Source[], modelId?: string) => void;
   onStatus?: (text: string | null) => void;
   onError: (message: string) => void;
 }
@@ -16,11 +16,116 @@ export interface Source {
 
 export type ModelKey = "haiku" | "sonnet" | "opus";
 
-const MODEL_IDS: Record<ModelKey, string> = {
+// IDs this app was tested with; used when the model list is unavailable or a
+// newer model rejects the request.
+const KNOWN_GOOD_IDS: Record<ModelKey, string> = {
   haiku: "claude-haiku-5-5",
   sonnet: "claude-sonnet-5-5",
   opus: "claude-opus-5-5",
 };
+
+interface ModelVersion {
+  family: ModelKey;
+  major: number;
+  minor: number;
+}
+
+// Returns null for other IDs (including date-suffixed ones) and for versions
+// below 5.5, which may reject this app's request parameters.
+function parseModelId(id: string): ModelVersion | null {
+  const m = /^claude-(haiku|sonnet|opus)-(\d+)(?:-(\d{1,2}))?$/.exec(id);
+  if (!m) return null;
+  const major = Number(m[2]);
+  const minor = Number(m[3] ?? 0);
+  if (major < 5 || (major === 5 && minor < 5)) return null;
+  return { family: m[1] as ModelKey, major, minor };
+}
+
+function compareVersions(
+  a: { major: number; minor: number },
+  b: { major: number; minor: number },
+): number {
+  return a.major - b.major || a.minor - b.minor;
+}
+
+const MODELS_CACHE_KEY = "popsearch.models";
+const MODELS_MAX_AGE_MS = 24 * 60 * 60 * 1000;
+
+interface ModelCache {
+  ids: string[];
+  at: number;
+}
+
+function loadModelCache(): ModelCache | null {
+  try {
+    const c = JSON.parse(localStorage.getItem(MODELS_CACHE_KEY) ?? "null");
+    if (!c || !Array.isArray(c.ids) || typeof c.at !== "number") return null;
+    return { ids: c.ids.filter((id: unknown) => typeof id === "string"), at: c.at };
+  } catch {
+    return null;
+  }
+}
+
+let modelCache = loadModelCache();
+let modelsFetched = false;
+let modelsRequest: Promise<void> | null = null;
+let modelsSequence = 0;
+
+async function fetchModels(): Promise<void> {
+  const sequence = ++modelsSequence;
+  try {
+    const key = await invoke<string | null>("get_api_key");
+    if (!key) return;
+    modelsFetched = true;
+    const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
+    const ids: string[] = [];
+    for await (const info of client.models.list(undefined, { timeout: 10000, maxRetries: 0 })) {
+      if (parseModelId(info.id)) ids.push(info.id);
+    }
+    if (sequence !== modelsSequence) return;
+    modelCache = { ids, at: Date.now() };
+    localStorage.setItem(MODELS_CACHE_KEY, JSON.stringify(modelCache));
+  } catch {
+    // Keep the previous cache.
+  }
+}
+
+// Fetches once per app run, again when the cache is older than 24 h, and
+// always when forced (the API key was saved).
+export function refreshModels(force = false): Promise<void> {
+  if (!force) {
+    if (modelsRequest) return modelsRequest;
+    const fresh = !modelCache || Date.now() - modelCache.at < MODELS_MAX_AGE_MS;
+    if (modelsFetched && fresh) return Promise.resolve();
+  }
+  const request: Promise<void> = fetchModels().finally(() => {
+    if (modelsRequest === request) modelsRequest = null;
+  });
+  modelsRequest = request;
+  return request;
+}
+
+function cachedModels(): (ModelVersion & { id: string })[] {
+  const out: (ModelVersion & { id: string })[] = [];
+  for (const id of modelCache?.ids ?? []) {
+    const v = parseModelId(id);
+    if (v) out.push({ ...v, id });
+  }
+  return out.sort((a, b) => compareVersions(b, a));
+}
+
+export function availableVersions(): string[] {
+  return [...new Set(cachedModels().map((m) => `${m.major}.${m.minor}`))];
+}
+
+export function resolveModelId(key: ModelKey, setting: string): string {
+  const wanted = /^(\d+)\.(\d+)$/.exec(setting);
+  const limit = wanted ? { major: Number(wanted[1]), minor: Number(wanted[2]) } : null;
+  const found = cachedModels().find(
+    (m) => m.family === key && (!limit || compareVersions(m, limit) <= 0),
+  );
+  return found?.id ?? KNOWN_GOOD_IDS[key];
+}
 
 let conversation: Anthropic.Beta.BetaMessageParam[] = [];
 let systemPrompt: string | null = null;
@@ -87,6 +192,7 @@ export async function askApi(
   images: Attachment[],
   webSearch: boolean,
   model: ModelKey,
+  modelVersion: string,
   handlers: ApiHandlers,
 ) {
   const myGeneration = generation;
@@ -97,6 +203,9 @@ export async function askApi(
       return;
     }
     const system = await getSystemPrompt();
+    // Without any cached list, wait for it; otherwise refresh in the background.
+    const refresh = refreshModels();
+    if (!modelCache) await refresh;
     if (generation !== myGeneration) return;
     const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
 
@@ -140,7 +249,7 @@ export async function askApi(
     const betas = ["thinking-binding-controls-2026-08-01"];
     if (model !== "haiku") betas.push("server-side-fallback-2026-07-01");
     const params = {
-      model: MODEL_IDS[model],
+      model: resolveModelId(model, modelVersion),
       max_tokens: 16000,
       thinking: {
         type: "adaptive",
@@ -168,33 +277,50 @@ export async function askApi(
         },
       ];
     }
-    const stream = client.beta.messages.stream(params, { signal: controller.signal });
     let statusShown = false;
-    for await (const event of stream) {
-      if (generation !== myGeneration) return;
-      if (
-        event.type === "content_block_start" &&
-        event.content_block.type === "server_tool_use" &&
-        event.content_block.name === "web_search"
-      ) {
-        statusShown = true;
-        handlers.onStatus?.("🔎 웹 검색 중…");
-      } else if (
-        event.type === "content_block_start" &&
-        event.content_block.type === "server_tool_use" &&
-        event.content_block.name === "web_fetch"
-      ) {
-        statusShown = true;
-        handlers.onStatus?.("🌐 페이지 읽는 중…");
-      } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-        if (statusShown) {
-          statusShown = false;
-          handlers.onStatus?.(null);
+    let textStreamed = false;
+    const run = async (request: typeof params) => {
+      const stream = client.beta.messages.stream(request, { signal: controller.signal });
+      for await (const event of stream) {
+        if (generation !== myGeneration) return null;
+        if (
+          event.type === "content_block_start" &&
+          event.content_block.type === "server_tool_use" &&
+          event.content_block.name === "web_search"
+        ) {
+          statusShown = true;
+          handlers.onStatus?.("🔎 웹 검색 중…");
+        } else if (
+          event.type === "content_block_start" &&
+          event.content_block.type === "server_tool_use" &&
+          event.content_block.name === "web_fetch"
+        ) {
+          statusShown = true;
+          handlers.onStatus?.("🌐 페이지 읽는 중…");
+        } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
+          if (statusShown) {
+            statusShown = false;
+            handlers.onStatus?.(null);
+          }
+          textStreamed = true;
+          handlers.onChunk(event.delta.text);
         }
-        handlers.onChunk(event.delta.text);
       }
-    }
-    const finalMessage = await stream.finalMessage();
+      return await stream.finalMessage();
+    };
+    const finalMessage = await run(params).catch((error) => {
+      // A newer model may reject the request format: retry once with the tested ID.
+      if (
+        generation !== myGeneration ||
+        !(error instanceof Anthropic.BadRequestError) ||
+        textStreamed ||
+        params.model === KNOWN_GOOD_IDS[model]
+      ) {
+        throw error;
+      }
+      return run({ ...params, model: KNOWN_GOOD_IDS[model] });
+    });
+    if (!finalMessage) return;
     if (generation !== myGeneration) return;
     if (currentAbort === controller) currentAbort = null;
 
@@ -216,6 +342,7 @@ export async function askApi(
     }
     handlers.onDone(
       collectSources(finalMessage.content as unknown as Anthropic.Beta.BetaContentBlock[]),
+      finalMessage.model,
     );
   } catch (error) {
     if (generation !== myGeneration) return;

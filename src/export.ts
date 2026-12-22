@@ -37,6 +37,14 @@ export function normalizeFences(src: string): string {
 
 const MODEL_NAMES: Record<string, string> = { haiku: "Haiku", sonnet: "Sonnet", opus: "Opus" };
 
+// "claude-sonnet-5-6" -> "Sonnet 5.6"; an unknown ID is shown as is, no ID as the family name.
+export function modelDisplayName(family: string, modelId?: string | null): string {
+  if (!modelId) return MODEL_NAMES[family] ?? family;
+  const m = /^claude-(haiku|sonnet|opus)-(\d+)(?:-(\d{1,2}))?$/.exec(modelId);
+  if (!m) return modelId;
+  return `${MODEL_NAMES[m[1]]} ${m[2]}${m[3] === undefined ? "" : "." + m[3]}`;
+}
+
 export function conversationToMarkdown(conv: ConversationDetail): string {
   const when = new Date(conv.created_at).toLocaleString();
   const parts: string[] = [`# ${conv.title}`, `_${when} · ${conv.provider}_`];
@@ -45,7 +53,7 @@ export function conversationToMarkdown(conv: ConversationDetail): string {
     if (m.question.trim() !== "") parts.push(m.question);
     for (const img of m.images) parts.push(`![image](${img})`);
     parts.push("## 답변");
-    parts.push(`_${MODEL_NAMES[m.model] ?? m.model}${m.web ? " · 웹 검색" : ""}_`);
+    parts.push(`_${modelDisplayName(m.model, m.model_id)}${m.web ? " · 웹 검색" : ""}_`);
     parts.push(normalizeFences(m.answer));
     if (m.sources && m.sources.length > 0) {
       parts.push("### 출처");

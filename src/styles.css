@@ -106,12 +106,30 @@ body {
 
 #api-key {
   flex: 1;
+  min-width: 0;
   padding: 4px 8px;
   font-family: inherit;
   color: inherit;
   background: transparent;
   border: 1px solid var(--border);
   border-radius: 4px;
+}
+
+#api-key-save,
+#api-key-delete,
+#api-key-status,
+#api-model-version-label {
+  white-space: nowrap;
+}
+
+#api-model-version {
+  font-family: inherit;
+  color: inherit;
+  background: var(--q-bg);
+  border: 1px solid var(--border);
+  border-radius: 4px;
+  padding: 3px 4px;
+  cursor: pointer;
 }
 
 #hotkey {

@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { availableVersions, refreshModels } from "./provider_api";
 
 export interface Settings {
   provider: "cli" | "api";
@@ -7,6 +8,7 @@ export interface Settings {
   capture_selection: boolean;
   default_model: "haiku" | "sonnet" | "opus";
   autostart?: boolean;
+  api_model_version?: string;
 }
 
 const DEFAULT_HOTKEY = "CommandOrControl+Shift+Space";
@@ -51,6 +53,7 @@ export function initSettingsPanel(
   const keySave = document.getElementById("api-key-save") as HTMLButtonElement;
   const keyDelete = document.getElementById("api-key-delete") as HTMLButtonElement;
   const keyStatus = document.getElementById("api-key-status") as HTMLSpanElement;
+  const modelVersion = document.getElementById("api-model-version") as HTMLSelectElement;
 
   const modelRadios = Array.from(
     panel.querySelectorAll<HTMLInputElement>('input[name="default-model"]'),
@@ -80,6 +83,7 @@ export function initSettingsPanel(
     capture_selection: true,
     default_model: "haiku",
     autostart: true,
+    api_model_version: "auto",
   };
 
   function showHotkeyMessage(msg: string) {
@@ -134,6 +138,17 @@ export function initSettingsPanel(
       r.checked = r.value === current.default_model;
     });
     hotkeyField.value = friendlyHotkey(current.hotkey);
+    renderModelVersions();
+  }
+
+  function renderModelVersions() {
+    const saved = current.api_model_version ?? "auto";
+    const versions = availableVersions();
+    const auto = versions.length > 0 ? `자동 (최신: ${versions[0]})` : "자동";
+    const options = [new Option(auto, "auto"), ...versions.map((v) => new Option(v, v))];
+    if (saved !== "auto" && !versions.includes(saved)) options.push(new Option(saved, saved));
+    modelVersion.replaceChildren(...options);
+    modelVersion.value = saved;
   }
 
   async function refreshKeyStatus() {
@@ -156,6 +171,7 @@ export function initSettingsPanel(
     await refreshKeyStatus();
     panel.hidden = false;
     results.hidden = true;
+    refreshModels().then(renderModelVersions);
   }
 
   function close(silent = false) {
@@ -207,6 +223,13 @@ export function initSettingsPanel(
     await invoke("set_api_key", { key });
     keyInput.value = "";
     await refreshKeyStatus();
+    await refreshModels(true);
+    renderModelVersions();
+  });
+
+  modelVersion.addEventListener("change", () => {
+    current = { ...current, api_model_version: modelVersion.value };
+    save();
   });
 
   keyDelete.addEventListener("click", async () => {

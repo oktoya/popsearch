@@ -29,6 +29,7 @@ pub struct HistoryMessage {
     pub model: String,
     pub sources: Vec<Source>,
     pub web: bool,
+    pub model_id: Option<String>,
 }
 
 #[derive(Serialize, Debug)]
@@ -60,19 +61,21 @@ CREATE TABLE IF NOT EXISTS messages(
     created_at INTEGER NOT NULL,
     model TEXT NOT NULL DEFAULT 'haiku',
     sources TEXT NOT NULL DEFAULT '[]',
-    web INTEGER NOT NULL DEFAULT 0
+    web INTEGER NOT NULL DEFAULT 0,
+    model_id TEXT
 );
 ";
 
 fn init(conn: &Connection) -> rusqlite::Result<()> {
     conn.execute_batch("PRAGMA foreign_keys = ON;")?;
     conn.execute_batch(SCHEMA)?;
-    let (has_model, has_sources, has_web) = {
+    let (has_model, has_sources, has_web, has_model_id) = {
         let mut stmt = conn.prepare("PRAGMA table_info(messages)")?;
         let names = stmt.query_map([], |r| r.get::<_, String>(1))?;
         let mut model = false;
         let mut sources = false;
         let mut web = false;
+        let mut model_id = false;
         for n in names {
             let n = n?;
             if n == "model" {
@@ -81,9 +84,11 @@ fn init(conn: &Connection) -> rusqlite::Result<()> {
                 sources = true;
             } else if n == "web" {
                 web = true;
+            } else if n == "model_id" {
+                model_id = true;
             }
         }
-        (model, sources, web)
+        (model, sources, web, model_id)
     };
     if !has_model {
         conn.execute_batch("ALTER TABLE messages ADD COLUMN model TEXT NOT NULL DEFAULT 'haiku';")?;
@@ -93,6 +98,9 @@ fn init(conn: &Connection) -> rusqlite::Result<()> {
     }
     if !has_web {
         conn.execute_batch("ALTER TABLE messages ADD COLUMN web INTEGER NOT NULL DEFAULT 0;")?;
+    }
+    if !has_model_id {
+        conn.execute_batch("ALTER TABLE messages ADD COLUMN model_id TEXT;")?;
     }
     Ok(())
 }
@@ -142,6 +150,7 @@ fn add(
     answer: &str,
     sources: &[Source],
     web: bool,
+    model_id: Option<&str>,
 ) -> rusqlite::Result<i64> {
     let now = now_ms();
     let cid = match conversation_id {
@@ -162,8 +171,8 @@ fn add(
     let images_json = serde_json::to_string(images).unwrap_or_else(|_| "[]".to_string());
     let sources_json = serde_json::to_string(sources).unwrap_or_else(|_| "[]".to_string());
     conn.execute(
-        "INSERT INTO messages(conversation_id, seq, question, images, answer, created_at, model, sources, web) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-        params![cid, seq, question, images_json, answer, now, model, sources_json, web as i64],
+        "INSERT INTO messages(conversation_id, seq, question, images, answer, created_at, model, sources, web, model_id) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+        params![cid, seq, question, images_json, answer, now, model, sources_json, web as i64, model_id],
     )?;
     conn.execute(
         "UPDATE conversations SET updated_at = ?1 WHERE id = ?2",
@@ -216,7 +225,7 @@ fn get(conn: &Connection, id: i64) -> rusqlite::Result<ConversationDetail> {
         },
     )?;
     let mut stmt = conn.prepare(
-        "SELECT question, images, answer, model, sources, web FROM messages WHERE conversation_id = ?1 ORDER BY seq",
+        "SELECT question, images, answer, model, sources, web, model_id FROM messages WHERE conversation_id = ?1 ORDER BY seq",
     )?;
     let messages = stmt
         .query_map(params![id], |r| {
@@ -230,6 +239,7 @@ fn get(conn: &Connection, id: i64) -> rusqlite::Result<ConversationDetail> {
                 model: r.get(3)?,
                 sources: serde_json::from_str(&sources).unwrap_or_default(),
                 web: web != 0,
+                model_id: r.get(6)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -259,6 +269,7 @@ pub fn history_add(
     answer: String,
     sources: Option<Vec<Source>>,
     web: Option<bool>,
+    model_id: Option<String>,
 ) -> Result<i64, String> {
     let conn = state.0.lock().map_err(|e| e.to_string())?;
     add(
@@ -271,6 +282,7 @@ pub fn history_add(
         &answer,
         &sources.unwrap_or_default(),
         web.unwrap_or(false),
+        model_id.as_deref(),
     )
     .map_err(|e| e.to_string())
 }
@@ -315,29 +327,39 @@ mod tests {
     #[test]
     fn add_new_and_append() {
         let conn = mem();
-        let id = add(&conn, None, "cli", "haiku", "첫 질문\n둘째 줄", &["data:x".to_string()], "답1", &[], false).unwrap();
-        let id2 = add(&conn, Some(id), "cli", "haiku", "후속", &[], "답2", &[], false).unwrap();
+        let id = add(&conn, None, "cli", "haiku", "첫 질문\n둘째 줄", &["data:x".to_string()], "답1", &[], false, None).unwrap();
+        let id2 = add(&conn, Some(id), "cli", "haiku", "후속", &[], "답2", &[], false, None).unwrap();
         assert_eq!(id, id2);
         let c = get(&conn, id).unwrap();
         assert_eq!(c.title, "첫 질문");
         assert_eq!(c.messages.len(), 2);
         assert_eq!(c.messages[0].images, vec!["data:x".to_string()]);
         assert_eq!(c.messages[1].question, "후속");
-        let empty = add(&conn, None, "api", "haiku", "  ", &[], "a", &[], false).unwrap();
+        let empty = add(&conn, None, "api", "haiku", "  ", &[], "a", &[], false, None).unwrap();
         assert_eq!(get(&conn, empty).unwrap().title, "(이미지)");
     }
 
     #[test]
     fn model_round_trip() {
         let conn = mem();
-        let id = add(&conn, None, "cli", "haiku", "q1", &[], "a1", &[], false).unwrap();
-        add(&conn, Some(id), "cli", "opus", "q2", &[], "a2", &[], true).unwrap();
+        let id = add(&conn, None, "cli", "haiku", "q1", &[], "a1", &[], false, None).unwrap();
+        add(&conn, Some(id), "cli", "opus", "q2", &[], "a2", &[], true, None).unwrap();
         let c = get(&conn, id).unwrap();
         assert_eq!(c.model, "haiku");
         assert_eq!(c.messages[0].model, "haiku");
         assert_eq!(c.messages[1].model, "opus");
         assert!(!c.messages[0].web);
         assert!(c.messages[1].web);
+    }
+
+    #[test]
+    fn model_id_round_trip() {
+        let conn = mem();
+        let id = add(&conn, None, "api", "opus", "q1", &[], "a1", &[], false, Some("claude-opus-5-6")).unwrap();
+        add(&conn, Some(id), "api", "opus", "q2", &[], "a2", &[], false, None).unwrap();
+        let c = get(&conn, id).unwrap();
+        assert_eq!(c.messages[0].model_id.as_deref(), Some("claude-opus-5-6"));
+        assert_eq!(c.messages[1].model_id, None);
     }
 
     #[test]
@@ -361,16 +383,18 @@ mod tests {
         let c = get(&conn, 1).unwrap();
         assert_eq!(c.messages[0].model, "haiku");
         assert!(!c.messages[0].web);
-        add(&conn, Some(1), "cli", "sonnet", "new q", &[], "new a", &[], true).unwrap();
+        assert_eq!(c.messages[0].model_id, None);
+        add(&conn, Some(1), "cli", "sonnet", "new q", &[], "new a", &[], true, Some("claude-sonnet-5-6")).unwrap();
         assert_eq!(get(&conn, 1).unwrap().messages[1].model, "sonnet");
+        assert_eq!(get(&conn, 1).unwrap().messages[1].model_id.as_deref(), Some("claude-sonnet-5-6"));
         assert!(get(&conn, 1).unwrap().messages[1].web);
     }
 
     #[test]
     fn list_with_and_without_query() {
         let conn = mem();
-        add(&conn, None, "cli", "haiku", "검색창 만들기", &[], "네", &[], false).unwrap();
-        add(&conn, None, "cli", "haiku", "날씨", &[], "맑음", &[], false).unwrap();
+        add(&conn, None, "cli", "haiku", "검색창 만들기", &[], "네", &[], false, None).unwrap();
+        add(&conn, None, "cli", "haiku", "날씨", &[], "맑음", &[], false, None).unwrap();
         assert_eq!(list(&conn, "", 100).unwrap().len(), 2);
         let r = list(&conn, "검색", 100).unwrap();
         assert_eq!(r.len(), 1);
@@ -383,8 +407,8 @@ mod tests {
     #[test]
     fn like_escaping() {
         let conn = mem();
-        add(&conn, None, "cli", "haiku", "100% 확실", &[], "a", &[], false).unwrap();
-        add(&conn, None, "cli", "haiku", "abc", &[], "b", &[], false).unwrap();
+        add(&conn, None, "cli", "haiku", "100% 확실", &[], "a", &[], false, None).unwrap();
+        add(&conn, None, "cli", "haiku", "abc", &[], "b", &[], false, None).unwrap();
         assert_eq!(list(&conn, "%", 100).unwrap().len(), 1);
         assert_eq!(list(&conn, "_", 100).unwrap().len(), 0);
     }
@@ -392,7 +416,7 @@ mod tests {
     #[test]
     fn delete_cascades() {
         let conn = mem();
-        let id = add(&conn, None, "cli", "haiku", "q", &[], "a", &[], false).unwrap();
+        let id = add(&conn, None, "cli", "haiku", "q", &[], "a", &[], false, None).unwrap();
         delete(&conn, id).unwrap();
         let n: i64 = conn
             .query_row("SELECT COUNT(*) FROM messages", [], |r| r.get(0))
@@ -405,8 +429,8 @@ mod tests {
     fn sources_round_trip() {
         let conn = mem();
         let src = vec![Source { url: "https://a.com/x".into(), title: "A".into() }];
-        let id = add(&conn, None, "api", "haiku", "q1", &[], "a1", &src, false).unwrap();
-        add(&conn, Some(id), "api", "haiku", "q2", &[], "a2", &[], false).unwrap();
+        let id = add(&conn, None, "api", "haiku", "q1", &[], "a1", &src, false, None).unwrap();
+        add(&conn, Some(id), "api", "haiku", "q2", &[], "a2", &[], false, None).unwrap();
         let c = get(&conn, id).unwrap();
         assert_eq!(c.messages[0].sources, src);
         assert!(c.messages[1].sources.is_empty());
@@ -434,7 +458,7 @@ mod tests {
         assert!(get(&conn, 1).unwrap().messages[0].sources.is_empty());
         assert!(!get(&conn, 1).unwrap().messages[0].web);
         let src = vec![Source { url: "https://b.com".into(), title: "B".into() }];
-        add(&conn, Some(1), "api", "haiku", "q2", &[], "a2", &src, false).unwrap();
+        add(&conn, Some(1), "api", "haiku", "q2", &[], "a2", &src, false, None).unwrap();
         assert_eq!(get(&conn, 1).unwrap().messages[1].sources, src);
     }
 }

@@ -18,6 +18,12 @@ pub struct Settings {
     pub default_model: String,
     #[serde(default = "default_true")]
     pub autostart: bool,
+    #[serde(default = "default_auto")]
+    pub api_model_version: String,
+}
+
+fn default_auto() -> String {
+    "auto".to_string()
 }
 
 fn default_model() -> String {
@@ -50,6 +56,7 @@ impl Default for Settings {
             capture_selection: true,
             default_model: default_model(),
             autostart: true,
+            api_model_version: default_auto(),
         }
     }
 }
@@ -82,6 +89,7 @@ pub fn set_settings(app: AppHandle, settings: Settings) -> Result<(), String> {
         capture_selection: settings.capture_selection,
         default_model: normalize_default_model(&settings.default_model),
         autostart: settings.autostart,
+        api_model_version: settings.api_model_version,
     };
     write_settings(&app, &normalized)?;
     apply_autostart(&app, normalized.autostart);

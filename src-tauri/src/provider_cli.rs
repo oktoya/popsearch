@@ -16,6 +16,7 @@ pub const NOT_FOUND_MSG: &str =
 pub enum CliEvent {
     Chunk(String),
     Status(Option<String>),
+    Model(String),
     Done,
     Error(String),
 }
@@ -85,6 +86,14 @@ pub fn parse_line(line: &str) -> Option<CliEvent> {
         "stream_event" => {
             let ev = v.get("event")?;
             let ev_type = ev.get("type")?.as_str()?;
+            if ev_type == "message_start" {
+                // Messages of sub-calls carry the parent tool use id; only the main answer counts.
+                if v.get("parent_tool_use_id").is_some_and(|p| !p.is_null()) {
+                    return None;
+                }
+                let model = ev.get("message")?.get("model")?.as_str()?;
+                return Some(CliEvent::Model(model.to_string()));
+            }
             if ev_type == "content_block_start" {
                 let block = ev.get("content_block")?;
                 if block.get("type")?.as_str()? != "tool_use" {
@@ -267,6 +276,8 @@ impl CliSession {
             std::thread::spawn(move || {
                 let r = BufReader::new(stdout);
                 let mut status_shown = false;
+                // Model of the first main assistant message of the current turn.
+                let mut turn_model: Option<String> = None;
                 for line in r.lines() {
                     let Ok(line) = line else { break };
                     match parse_line(&line) {
@@ -290,15 +301,20 @@ impl CliSession {
                             status_shown = text.is_some();
                             let _ = app.emit("popsearch://status", serde_json::json!({ "text": text }));
                         }
+                        Some(CliEvent::Model(model)) => {
+                            turn_model.get_or_insert(model);
+                        }
                         Some(CliEvent::Done) => {
                             status_shown = false;
                             in_flight.store(false, Ordering::SeqCst);
+                            let model = turn_model.take();
                             if !killed.load(Ordering::SeqCst) {
-                                let _ = app.emit("popsearch://done", serde_json::json!({}));
+                                let _ = app.emit("popsearch://done", serde_json::json!({ "model": model }));
                             }
                         }
                         Some(CliEvent::Error(message)) => {
                             status_shown = false;
+                            turn_model = None;
                             in_flight.store(false, Ordering::SeqCst);
                             if !killed.load(Ordering::SeqCst) {
                                 let _ = app.emit(
@@ -825,6 +841,27 @@ mod tests {
         let l = r#"{"type":"stream_event","event":{"type":"content_block_start","index":0,"content_block":{"type":"text","text":""}}}"#;
         assert_eq!(parse_line(l), None);
         let l = r#"{"type":"stream_event","event":{"type":"content_block_start","index":1,"content_block":{"type":"tool_use","id":"t3","name":"Bash","input":{}}}}"#;
+        assert_eq!(parse_line(l), None);
+    }
+
+    // Line shapes captured from `claude -p --output-format stream-json --verbose
+    // --include-partial-messages` (ids and usage fields trimmed).
+    #[test]
+    fn message_start_model() {
+        let l = r#"{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5","id":"msg_1","type":"message","role":"assistant","content":[],"stop_reason":null}},"session_id":"s","parent_tool_use_id":null,"uuid":"u"}"#;
+        assert_eq!(
+            parse_line(l),
+            Some(CliEvent::Model("claude-haiku-5-5".to_string()))
+        );
+    }
+
+    #[test]
+    fn sub_call_and_non_stream_models_ignored() {
+        let l = r#"{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-haiku-5-5"}},"parent_tool_use_id":"t1"}"#;
+        assert_eq!(parse_line(l), None);
+        let l = r#"{"type":"system","subtype":"init","model":"claude-haiku-5-5"}"#;
+        assert_eq!(parse_line(l), None);
+        let l = r#"{"type":"assistant","message":{"model":"claude-haiku-5-5","content":[]},"parent_tool_use_id":null}"#;
         assert_eq!(parse_line(l), None);
     }
 
