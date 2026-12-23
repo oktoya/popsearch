@@ -476,8 +476,15 @@ invoke<string | null>("get_hotkey_error").then(async (err) => {
 function renderCurrent() {
   renderQueued = false;
   if (!currentAnswer) return;
+  syncFollow();
+  const top = results.scrollTop;
   currentAnswer.innerHTML = renderMarkdown(currentRaw);
-  scrollToBottom();
+  if (follow) {
+    followScroll();
+  } else if (results.scrollTop !== top) {
+    results.scrollTop = top;
+    lastScrollTop = results.scrollTop;
+  }
 }
 
 function scheduleRender() {
@@ -683,7 +690,46 @@ function addSources(answer: HTMLElement, sources: Source[]) {
 
 function scrollToBottom() {
   results.scrollTop = results.scrollHeight;
+  lastScrollTop = results.scrollTop;
 }
+
+// Follow state: automatic scrolling keeps the view at the bottom until the user
+// moves up, and resumes once the user is back at the bottom.
+const FOLLOW_THRESHOLD = 24;
+let follow = true;
+let lastScrollTop = 0;
+
+function bottomDistance(): number {
+  return results.scrollHeight - results.scrollTop - results.clientHeight;
+}
+
+// Applies the user's movement since the last known position; also called before
+// automatic scrolls, in case the scroll event has not been delivered yet.
+// Only a strictly downward move resumes: the late event of our own scroll does
+// not move, and must not undo a wheel-up. A distance <= 1 is "at bottom" (macOS
+// rubber-band bounce, content shrinking).
+function syncFollow() {
+  const top = results.scrollTop;
+  if (top > lastScrollTop && bottomDistance() <= FOLLOW_THRESHOLD) follow = true;
+  else if (top < lastScrollTop && bottomDistance() > 1) follow = false;
+  lastScrollTop = top;
+}
+
+function followScroll() {
+  syncFollow();
+  if (follow) scrollToBottom();
+}
+
+results.addEventListener(
+  "wheel",
+  (e) => {
+    if (e.ctrlKey || e.deltaY >= 0) return;
+    if (results.scrollHeight <= results.clientHeight) return;
+    follow = false;
+  },
+  { passive: true },
+);
+results.addEventListener("scroll", syncFollow, { passive: true });
 
 function enableInput(focus: boolean) {
   input.disabled = false;
@@ -730,6 +776,7 @@ function send(text: string, model: ModelKey, forceWeb = false) {
   modelOverride = null;
   autoGrow();
   input.disabled = true;
+  follow = true;
   scrollToBottom();
   if (settings.provider === "api") {
     askApi(providerText, atts, web, model, settings.api_model_version ?? "auto", {
@@ -825,6 +872,7 @@ function showStatus(text: string | null) {
   if (text === null || !currentAnswer) {
     statusEl?.remove();
     statusEl = null;
+    syncFollow();
     return;
   }
   if (!statusEl) {
@@ -833,7 +881,7 @@ function showStatus(text: string | null) {
   }
   statusEl.textContent = text;
   if (statusEl.previousElementSibling !== currentAnswer) currentAnswer.after(statusEl);
-  scrollToBottom();
+  followScroll();
 }
 
 function onChunk(text: string) {
@@ -850,7 +898,7 @@ async function onDone(sources: Source[] = [], modelId?: string | null) {
     addCopyButtons(currentAnswer);
     addPreviews(currentAnswer);
     addSources(currentAnswer, sources);
-    scrollToBottom();
+    followScroll();
   }
   const save = pendingSave;
   pendingSave = null;
