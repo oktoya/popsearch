@@ -1,5 +1,6 @@
 mod dictation;
 mod history;
+mod history_commands;
 mod keyhook;
 mod office;
 mod og;
@@ -239,6 +240,20 @@ fn toggle_window(app: &AppHandle) {
 
 static SUPPRESS_HIDE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
+impl provider_cli::Host for AppHandle {
+    fn emit(&self, event: &str, payload: serde_json::Value) {
+        let _ = Emitter::emit(self, event, payload);
+    }
+
+    fn web_search(&self) -> bool {
+        settings::get_settings(self.clone()).web_search
+    }
+
+    fn default_model(&self) -> String {
+        settings::get_settings(self.clone()).default_model
+    }
+}
+
 #[tauri::command]
 fn set_suppress_hide(value: bool) {
     SUPPRESS_HIDE.store(value, std::sync::atomic::Ordering::SeqCst);
@@ -266,6 +281,14 @@ async fn extract_office(name: String, data: String) -> Result<String, String> {
     let bytes = office::decode_base64(&data)
         .ok_or_else(|| format!("파일을 읽을 수 없습니다: {}", name))?;
     office::extract(&name, &bytes)
+}
+
+#[tauri::command]
+async fn page_og_image(url: String) -> Option<String> {
+    tauri::async_runtime::spawn_blocking(move || og::page_image(&url, false))
+        .await
+        .ok()
+        .flatten()
 }
 
 #[tauri::command]
@@ -362,7 +385,7 @@ pub fn run() {
         ))
         .invoke_handler(tauri::generate_handler![
             hide_window,
-            og::page_og_image,
+            page_og_image,
             set_suppress_hide,
             dictation::start_dictation,
             ask,
@@ -378,11 +401,11 @@ pub fn run() {
             settings::is_release,
             settings::get_api_key,
             settings::set_api_key,
-            history::history_add,
-            history::history_list,
-            history::history_get,
-            history::history_delete,
-            history::save_text_file
+            history_commands::history_add,
+            history_commands::history_list,
+            history_commands::history_get,
+            history_commands::history_delete,
+            history_commands::save_text_file
         ])
         .on_window_event(|window, event| {
             #[cfg(debug_assertions)]
@@ -469,7 +492,7 @@ pub fn run() {
             let manager = provider_cli::Manager::new();
             manager.warm_up(app.handle());
             app.manage(manager);
-            app.manage(history::open(app.handle())?);
+            app.manage(history_commands::open(app.handle())?);
 
             let startup_settings = settings::get_settings(app.handle().clone());
             settings::apply_autostart(app.handle(), startup_settings.autostart);

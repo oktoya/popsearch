@@ -790,3 +790,198 @@ table.has-copy > .block-copy {
 .source-item:hover {
   text-decoration: underline;
 }
+
+/* Web build only (src/web/init.ts adds the class). */
+html.web,
+html.web body {
+  height: 100dvh;
+  overflow-x: hidden;
+}
+
+html.web body {
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom)
+    env(safe-area-inset-left);
+}
+
+html.web #api-key,
+html.web #api-key-save,
+html.web #api-key-delete,
+html.web .web-hidden {
+  display: none;
+}
+
+/* Camera, input, new, mic/send; then a thin line with the model and the page dots. */
+html.web #bar {
+  flex-wrap: wrap;
+  align-items: flex-end;
+  padding: 0 8px;
+}
+
+html.web .web-bar-line {
+  position: relative;
+  display: flex;
+  flex-basis: 100%;
+  align-items: center;
+  height: 28px;
+}
+
+html.web #query {
+  min-width: 0;
+  padding: 14px 8px;
+  font-size: 16px;
+}
+
+html.web #model-pill {
+  flex: 0 1 auto;
+  min-width: 0;
+  max-width: calc(50% - 48px);
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+html.web #mic-btn,
+html.web #web-camera-btn,
+html.web #web-new-btn,
+html.web #web-send-btn {
+  flex: none;
+  margin: 0;
+  padding: 0;
+  font-size: 18px;
+  color: inherit;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+html.web #web-camera-btn,
+html.web #web-new-btn,
+html.web #web-send-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+}
+
+html.web #web-send-btn[hidden] {
+  display: none;
+}
+
+html.web #web-camera-btn,
+html.web #web-new-btn {
+  opacity: 0.7;
+}
+
+/* Centres the first row buttons on a one-line input; they stay at its bottom. */
+html.web #web-camera-btn,
+html.web #web-new-btn,
+html.web #mic-btn,
+html.web #web-send-btn {
+  margin-bottom: 5px;
+}
+
+html.web .web-send-icon {
+  width: 34px;
+  height: 34px;
+  padding: 6px;
+  border: 1.5px solid currentColor;
+  border-radius: 9px;
+}
+
+/* Page dots, in the centre of the thin line: 40px wide hit areas. */
+html.web #web-dots {
+  position: absolute;
+  top: 0;
+  left: 50%;
+  display: flex;
+  transform: translateX(-50%);
+}
+
+html.web #web-dots button {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: 40px;
+  height: 28px;
+  min-height: 28px;
+  padding: 0;
+  color: inherit;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+html.web #web-dots button::before {
+  content: "";
+  width: 8px;
+  height: 8px;
+  border: 1px solid currentColor;
+  border-radius: 50%;
+  opacity: 0.5;
+}
+
+html.web #web-dots button[aria-current]::before {
+  background: currentColor;
+  opacity: 0.9;
+}
+
+html.web #history-search,
+html.web #api-model-version {
+  font-size: 16px;
+}
+
+html.web button:not(.chip-remove),
+html.web select,
+html.web #history-search {
+  min-width: 40px;
+  min-height: 40px;
+}
+
+/* Small mark, 40px hit area. */
+html.web .chip-remove::after {
+  content: "";
+  position: absolute;
+  inset: -11px;
+}
+
+html.web .setting-row {
+  flex-wrap: wrap;
+}
+
+html.web .setting-row label {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  min-height: 40px;
+}
+
+html.web .source-item {
+  line-height: 40px;
+}
+
+html.web .history-title {
+  padding-right: 48px;
+}
+
+/* No hover on touch screens: the delete button is always shown. */
+@media (hover: none) {
+  html.web .history-item-delete {
+    display: block;
+  }
+}
+
+html.web #mic-btn.listening {
+  color: var(--q-bubble-edge);
+  opacity: 1;
+  animation: web-mic-pulse 1.4s ease-in-out infinite;
+}
+
+@keyframes web-mic-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html.web #mic-btn.listening {
+    animation: none;
+  }
+}

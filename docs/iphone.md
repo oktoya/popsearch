@@ -1,0 +1,195 @@
+# 아이폰에서 쓰기 (NAS 웹 버전)
+
+앱과 NAS의 주인이 처음 설치할 때 보는 안내입니다. SSH는 익숙하고 Cloudflare Tunnel/Access는 처음이라고 가정합니다.
+
+본문의 `<주소>`(예: `search.<내 도메인>`), `<내 이메일>`, `<계정>`, `<NAS주소>`는 본인 값으로 바꿔 넣으세요.
+
+## 1. 무엇을 얻게 되나
+
+- 아이폰 동작 버튼을 누르면 Safari에서 팝써치 화면이 열립니다. 하던 대화가 이어서 보이고, 말하거나 입력해서 묻습니다.
+- NAS(Docker)에서 팝써치 서버와 `cloudflared`가 돕니다. NAS의 포트는 열지 않습니다.
+- 밖에서는 Cloudflare Access를 통과한 본인만 접속할 수 있습니다.
+- 질문은 CLI(Claude 구독) 또는 API(충전 금액) 방식으로 답합니다. 둘 중 하나만 있어도 됩니다.
+- 기록은 NAS에 따로 쌓입니다. 데스크톱 팝써치의 기록과 합쳐지지 않습니다.
+
+## 2. 준비
+
+**CLI(구독) 방식**: 맥에서 아래 명령을 실행해 로그인하고, 마지막에 나오는 토큰을 복사해 둡니다.
+
+```bash
+claude setup-token
+```
+
+**API 방식(선택)**: Anthropic Console에서 API 키를 만듭니다.
+
+토큰과 키는 NAS의 `.env` 파일에만 넣습니다. 메신저나 저장소에 올리지 마세요.
+
+## 3. Cloudflare
+
+Cloudflare 대시보드의 메뉴 이름은 아래 설명과 다를 수 있습니다. 비슷한 이름을 찾으세요.
+
+**순서를 지키세요. Access 애플리케이션을 먼저 만든 다음에 공개 호스트 이름(public hostname)을 연결합니다.** 거꾸로 하면 인증 없이 주소가 열리는 시간이 생깁니다.
+
+### 3-1. 터널 만들기
+
+1. Zero Trust를 처음 쓰면 Zero Trust 대시보드에서 팀 이름과 요금제(Free) 설정을 먼저 합니다.
+2. Cloudflare 대시보드의 **Networking → Tunnels → Create a tunnel**에서 **Cloudflared**를 고르고 이름(예: `popsearch`)을 정합니다.
+3. 설치 명령이 나오면 실행하지 말고, 명령 안의 토큰(`eyJ...`로 시작하는 긴 문자열)만 복사합니다. 이것이 `TUNNEL_TOKEN`입니다.
+4. 공개 호스트 이름 연결(Published application) 단계는 3-2를 마친 뒤에 합니다.
+
+### 3-2. Access 애플리케이션 만들기
+
+1. **Zero Trust → Access controls → Applications**에서 애플리케이션을 추가하고 **Self-hosted**를 고릅니다.
+2. Public hostname에 `<주소>`를 넣습니다. 기존 DNS 레코드(DDNS 등)가 쓰지 않는 새 서브도메인을 고르세요.
+3. 세션 기간(Session Duration)을 **1 month**로 합니다.
+4. 정책을 추가합니다. Action **Allow**, Include **Emails**, 값은 `<내 이메일>` 하나만 넣습니다.
+5. 저장합니다.
+
+서버에 넣을 값 두 가지를 확인합니다.
+
+- **팀 도메인**: Zero Trust **Settings**의 Team domain 항목. `<팀이름>.cloudflareaccess.com` 형태입니다. → `CF_ACCESS_TEAM_DOMAIN`
+- **AUD 태그**: 방금 만든 애플리케이션의 설정 화면(Overview 또는 Additional settings)의 **Application Audience (AUD) Tag**. → `CF_ACCESS_AUD`
+
+### 3-3. 공개 호스트 이름 연결
+
+**Networking → Tunnels**에서 만든 터널을 열고 **Routes → Add route → Published application**을 고릅니다.
+
+| 항목 | 값 |
+|---|---|
+| Subdomain / Domain | 3-2에서 넣은 `<주소>`와 똑같이 |
+| Service Type | `HTTP` |
+| URL | `popsearch:8080` |
+
+같은 화면의 추가 설정(Additional application settings)에서 **Protect with Access**를 켜고 팀 이름(팀 도메인에서 `.cloudflareaccess.com` 앞부분)과 3-2의 AUD 태그를 넣습니다. 그러면 서버가 검사하기 전에 `cloudflared`가 한 번 더 확인합니다.
+
+## 4. NAS
+
+Container Manager(Docker)가 설치돼 있고 SSH가 켜져 있어야 합니다.
+
+### 4-1. 소스 복사
+
+맥의 팝써치 저장소 폴더에서 실행합니다. **커밋한 내용만** 복사됩니다.
+
+```bash
+git archive HEAD | ssh <계정>@<NAS주소> 'mkdir -p /volume1/docker/popsearch && tar x -C /volume1/docker/popsearch'
+```
+
+### 4-2. `.env` 채우기
+
+NAS에 SSH로 접속해서 실행합니다.
+
+```bash
+cd /volume1/docker/popsearch
+cp .env.example .env
+chmod 600 .env
+vi .env
+```
+
+`CF_ACCESS_TEAM_DOMAIN`(`https://` 없이), `CF_ACCESS_AUD`, `TUNNEL_TOKEN`은 꼭 넣습니다. `CLAUDE_CODE_OAUTH_TOKEN`과 `POPSEARCH_API_KEY`는 쓰는 쪽만 넣고 나머지는 비워 둡니다.
+
+### 4-3. 실행과 로그 확인
+
+```bash
+sudo docker compose up -d --build
+sudo docker compose ps
+sudo docker compose logs --tail=50 popsearch cloudflared
+```
+
+- 첫 빌드는 Rust 컴파일 때문에 오래 걸립니다.
+- `popsearch` 로그에 `listening on 0.0.0.0:8080`이 보이고 상태가 `healthy`가 된 뒤 `cloudflared`가 시작됩니다.
+- CLI 방식을 쓴다면 토큰이 되는지 확인합니다(구독 사용량을 조금 씁니다).
+
+```bash
+sudo docker compose exec popsearch claude -p "안녕" --model haiku
+```
+
+## 5. 아이폰
+
+### 5-1. 한 번 로그인
+
+Safari에서 `https://<주소>`를 열고 `<내 이메일>`로 로그인합니다. 화면이 뜨면 질문을 하나 해 봅니다. API 방식만 쓴다면 설정 화면(왼쪽으로 두 번 밀기)에서 공급자를 **API**로 바꾸세요.
+
+### 5-2. 단축어 만들기
+
+**단축어** 앱에서 새 단축어를 만들고 동작 하나만 넣습니다.
+
+- **URL 열기**: `https://<주소>/`
+
+주소는 반드시 `https://`여야 합니다. `http://`로는 화면이 동작하지 않습니다.
+
+### 5-3. 동작 버튼에 지정
+
+**설정 > 동작 버튼 > 단축어**에서 방금 만든 단축어를 고릅니다.
+
+버튼을 누르면 이렇게 보입니다.
+
+- 마지막으로 묻고 답한 지 1시간이 안 됐으면 그 대화가 보이고 이어서 물을 수 있습니다. 답이 나오는 중에 화면을 떠났다면 이어서 나옵니다.
+- 1시간이 지났거나 새 대화를 시작한 뒤라면 빈 화면입니다.
+- 관계없는 질문을 하려면 새 대화(연필이 있는 네모) 버튼을 먼저 누릅니다. 이전 대화는 기록에 남습니다.
+- 마이크 버튼이나 입력창을 눌러 묻습니다. Safari는 페이지가 스스로 키보드나 마이크를 켜지 못하게 하므로 한 번은 눌러야 합니다.
+
+#### 질문이 담긴 링크 (선택)
+
+`https://<주소>/#q=<URL 인코딩한 질문>`을 열면 새 대화를 시작해 그 질문을 바로 보냅니다. 단축어에서 **텍스트 받아쓰기**나 **입력 요청** 뒤에 **URL 인코딩**, **URL 열기**를 이어 만들 수 있습니다. 옵션은 주소 끝에 덧붙입니다.
+
+| 옵션 | 뜻 |
+|---|---|
+| `&web=1` | 이 질문을 웹 검색으로 보냄 |
+| `&m=h` / `&m=s` / `&m=o` | 이 질문만 Haiku / Sonnet / Opus |
+
+예: `https://<주소>/#q=<인코딩된 텍스트>&web=1&m=s`
+
+### 5-4. 화면의 버튼
+
+| 버튼 | 위치 | 하는 일 |
+|---|---|---|
+| 카메라 | 입력창 왼쪽 | 사진을 찍어 첨부합니다. 자동으로 보내지 않습니다. |
+| 마이크 | 입력창 오른쪽 (입력과 첨부가 없을 때) | 말한 내용을 입력창에 받아씁니다. |
+| 보내기 (테두리 있는 엔터 `⏎` 모양) | 입력창 오른쪽 (입력이나 첨부가 있을 때) | 질문을 보냅니다. 글 없이 사진만 보낼 수도 있습니다. |
+| 연필이 있는 네모 | 입력창 오른쪽 (마이크·보내기 왼쪽) | 새 대화. 같은 화면에서 비우고, 이전 대화는 기록에 남습니다. |
+| 모델 이름 | 아랫줄 왼쪽 | 다음 질문에 쓸 모델 표시입니다(버튼 아님). |
+| 점 3개 | 아랫줄 가운데 | 지금 보는 화면(대화·기록·설정)을 채운 점으로 보여 줍니다. 누르면 그 화면으로 갑니다. |
+
+기록과 설정은 입력 막대 아래를 좌우로 밀어서 엽니다.
+
+| 동작 | 결과 |
+|---|---|
+| 왼쪽으로 한 번 밀기 | 기록 |
+| 왼쪽으로 한 번 더 밀기 | 설정 |
+| 오른쪽으로 밀기 | 이전 화면으로 돌아가기 (설정에서는 기록 목록, 열어 본 기록에서는 목록) |
+
+코드 블록이나 넓은 표 위에서 밀면 화면이 넘어가지 않고 그 내용이 좌우로 움직입니다. 설정 화면에서 질문을 보내면 대화 화면으로 돌아옵니다.
+
+답이 나오는 중에 새 대화를 시작하면, 그때까지 받은 답이 "중단된 답변" 표시와 함께 기록에 남습니다.
+
+### 5-5. 화면의 마이크 버튼
+
+화면에서 이어서 물을 때는 입력창 오른쪽의 마이크 버튼을 누르고 말합니다. 다시 누르면 멈추고, 받아쓴 글자를 확인한 뒤 보내기 버튼으로 보냅니다(자동으로 보내지 않습니다).
+
+- 처음 쓸 때 마이크와 음성 인식 권한을 물으면 허용하세요.
+- iOS 설정에서 받아쓰기(설정 > 일반 > 키보드 > 받아쓰기 활성화)나 Siri가 켜져 있어야 합니다.
+- 버튼이 보이지 않거나 동작하지 않으면 키보드의 마이크 키를 쓰세요.
+
+## 6. 업데이트
+
+맥에서 4-1의 복사 명령을 다시 실행한 뒤, NAS에서 실행합니다. `.env`와 기록은 그대로 남습니다.
+
+```bash
+cd /volume1/docker/popsearch
+sudo docker compose pull cloudflared
+sudo docker compose up -d --build
+```
+
+기록은 Docker 볼륨에 있습니다. `sudo docker compose down -v`는 볼륨까지 지우므로 쓰지 마세요.
+
+## 7. 문제 해결
+
+| 증상 | 원인과 해결 |
+|---|---|
+| 동작 버튼으로 열었더니 로그인 화면이 나옴 | Access 로그인이 만료됐습니다. 페이지를 한 번 열어 다시 로그인하세요. 이때 링크에 질문을 담아 열었다면 그 질문은 사라지므로 다시 질문합니다. |
+| CLI 답변이 401 또는 로그인 오류 | 토큰이 틀렸거나 만료됐습니다. 맥에서 `claude setup-token`을 다시 실행해 `.env`의 `CLAUDE_CODE_OAUTH_TOKEN`을 바꾸고 `sudo docker compose up -d`를 실행합니다. |
+| Claude Code 버전을 올린 뒤 `Illegal instruction` | 새 버전이 NAS의 CPU에서 돌지 않는 것입니다. 2.1.358로 되돌립니다: `sudo docker compose build --build-arg CLAUDE_CODE_VERSION=2.1.358 popsearch && sudo docker compose up -d` (`Dockerfile`의 기본값을 바꿨다면 그 값도 되돌립니다). |
+| 서버가 403을 돌려줌 | `CF_ACCESS_TEAM_DOMAIN` 또는 `CF_ACCESS_AUD`가 Access 애플리케이션과 다릅니다. 팀 도메인에 `https://`나 `/`가 붙지 않았는지도 확인하고, 고친 뒤 `sudo docker compose up -d`를 실행합니다. |
+| `popsearch`가 계속 다시 시작됨 | `sudo docker compose logs popsearch`를 확인합니다. `CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD must both be set`이면 `.env`의 두 값이 비어 있는 것입니다. |
+| API 답변은 Safari를 벗어나면 멈추는데 CLI 답변은 이어짐 | 정상 동작입니다. CLI 답변은 서버가 받아 두었다가 돌아오면 이어서 보여 주고, API 답변은 브라우저가 직접 받는 흐름이라 끊기면 멈춥니다. 긴 답이 필요하면 화면을 켜 두거나 CLI 방식을 쓰세요. |
+| 첫 답변이 느리거나 NAS의 메모리를 많이 씀 | 기본값(`POPSEARCH_CLI_IDLE_MINUTES=0`)은 CLI를 계속 켜 두어 빠른 대신 메모리를 씁니다. 숫자(분)를 넣으면 그 시간 동안 안 쓸 때 끄고, 다음 첫 답변은 느려집니다. `.env`를 고친 뒤 `sudo docker compose up -d`를 실행하고, 메모리는 `sudo docker stats`로 확인합니다. |

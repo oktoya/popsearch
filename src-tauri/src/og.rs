@@ -1,4 +1,5 @@
 use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::time::Duration;
 
 const HEAD_LIMIT: usize = 512 * 1024;
@@ -145,8 +146,57 @@ pub fn extract_og_image(html: &str, base: &str) -> Option<String> {
     None
 }
 
-fn fetch_og(url: &str) -> Option<String> {
-    let agent = ureq::AgentBuilder::new().timeout(Duration::from_secs(6)).build();
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_unspecified()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || a == 0
+        || (a == 100 && (64..128).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (b == 18 || b == 19))
+        || a >= 240)
+}
+
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    let s = ip.segments();
+    // IPv4-mapped and NAT64 (64:ff9b::/96) addresses are judged by the embedded IPv4.
+    if s[..6] == [0, 0, 0, 0, 0, 0xffff] || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        let o = ip.octets();
+        return is_public_v4(Ipv4Addr::new(o[12], o[13], o[14], o[15]));
+    }
+    !(ip.is_loopback()
+        || ip.is_unspecified()
+        || ip.is_multicast()
+        || (s[0] & 0xfe00) == 0xfc00
+        || (s[0] & 0xffc0) == 0xfe80)
+}
+
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => is_public_v6(v6),
+    }
+}
+
+fn resolve_public(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+    let addrs: Vec<SocketAddr> = netloc.to_socket_addrs()?.filter(|a| is_public_ip(a.ip())).collect();
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "no public address"));
+    }
+    Ok(addrs)
+}
+
+fn fetch_og(url: &str, block_private: bool) -> Option<String> {
+    let mut builder = ureq::AgentBuilder::new().timeout(Duration::from_secs(6));
+    if block_private {
+        // A proxy would do its own name resolution and bypass the address check.
+        builder = builder.try_proxy_from_env(false).resolver(resolve_public);
+    }
+    let agent = builder.build();
     let resp = agent.get(url).set("User-Agent", UA).call().ok()?;
     let ct = resp.header("Content-Type").unwrap_or("html").to_lowercase();
     if !ct.contains("html") {
@@ -159,13 +209,13 @@ fn fetch_og(url: &str) -> Option<String> {
     extract_og_image(&body, &final_url)
 }
 
-#[tauri::command]
-pub async fn page_og_image(url: String) -> Option<String> {
+/// Blocking. With `block_private`, only public addresses are contacted (redirects included).
+pub fn page_image(url: &str, block_private: bool) -> Option<String> {
     let lower = url.to_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://")) {
         return None;
     }
-    tauri::async_runtime::spawn_blocking(move || fetch_og(&url)).await.ok().flatten()
+    fetch_og(url, block_private)
 }
 
 #[cfg(test)]
@@ -227,5 +277,38 @@ mod tests {
         assert_eq!(extract_og_image(h, B), None);
         let h = r#"<meta property="og:image" content="data:image/png;base64,AAAA">"#;
         assert_eq!(extract_og_image(h, B), None);
+    }
+
+    #[test]
+    fn public_addresses() {
+        for ip in [
+            "8.8.8.8", "1.1.1.1", "100.63.255.255", "100.128.0.0", "172.32.0.1", "192.0.1.1",
+            "198.17.255.255", "198.20.0.0", "223.255.255.255", "2606:4700:4700::1111",
+            "::ffff:8.8.8.8", "64:ff9b::808:808",
+        ] {
+            assert!(is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn non_public_addresses() {
+        for ip in [
+            "127.0.0.1", "127.255.255.254", "10.0.0.1", "172.16.0.1", "172.31.255.255", "192.168.1.1",
+            "169.254.169.254", "0.0.0.0", "0.1.2.3", "255.255.255.255", "224.0.0.1", "100.64.0.0",
+            "100.127.255.255", "192.0.0.8", "198.18.0.1", "198.19.255.255", "240.0.0.1", "::1", "::",
+            "fc00::1", "fdff::1", "fe80::1", "febf::1", "ff02::1", "::ffff:127.0.0.1",
+            "::ffff:192.168.0.1", "64:ff9b::a00:1", "64:ff9b::7f00:1",
+        ] {
+            assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[test]
+    fn blocked_resolution() {
+        assert!(resolve_public("127.0.0.1:80").is_err());
+        assert!(resolve_public("[::1]:80").is_err());
+        assert!(resolve_public("8.8.8.8:80").is_ok());
+        assert_eq!(page_image("http://127.0.0.1:1/", true), None);
+        assert_eq!(page_image("file:///etc/passwd", false), None);
     }
 }

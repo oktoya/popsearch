@@ -34,7 +34,12 @@ src-tauri/src/  Rust
   provider_cli.rs   CLI 공급자 — claude.exe를 stream-json 모드로 상주시켜 사용
   settings.rs       설정(JSON, 앱 설정 폴더) 저장, API 키는 OS 자격 증명 저장소(keyring)
   history.rs        SQLite (rusqlite bundled), LIKE 검색
+  history_commands.rs  히스토리의 Tauri 명령
   ...
+src/platform.ts, src/web/  웹 빌드 전용: 웹 판별, @tauri-apps/* 대체 모듈, 웹 화면 초기화
+server/         웹 서버 (popsearch-server, Rust). provider_cli·history·og·office를 src-tauri와 공유
+web-public/     웹 매니페스트와 아이콘
+Dockerfile, compose.yaml, .env.example  NAS 배포
 ```
 두 공급자는 같은 이벤트를 프론트로 보낸다: `chunk {text}`, `done {usage?}`, `error {message}`.
 
@@ -53,3 +58,74 @@ src-tauri/src/  Rust
 - 시스템 프롬프트: 코드 안에 ``` 가 있으면 바깥 울타리를 더 길게 쓰라고 지시.
 - 렌더링: CommonMark 파서(markdown-it). 스트리밍 중 닫히지 않은 울타리도 깨지지 않게.
 - 저장·복사: 코드 안 최장 백틱 연속 길이 + 1 (최소 3)로 울타리를 다시 계산.
+
+## 웹 버전 (아이폰)
+아이폰 동작 버튼(단축어)으로 쓰는 웹 버전. 설치 안내는 [docs/iphone.md](docs/iphone.md).
+
+### 구성
+```
+아이폰 Safari → Cloudflare Access → Cloudflare Tunnel → cloudflared → popsearch-server(:8080) → claude CLI / Anthropic API
+```
+- 대상은 Synology DS920+(x86-64, AVX 없음). `compose.yaml`은 포트를 열지 않는다.
+- 프론트는 데스크톱과 같은 코드를 `vite build --mode web`(`npm run build:web`, 출력 `dist-web/`)으로 빌드하며 `@tauri-apps/*`만 `src/web/`으로 바꾼다.
+- 서버는 `provider_cli.rs`·`history.rs`·`og.rs`·`office.rs`를 `#[path]`로 공유한다(이 4개는 `tauri`를 참조하지 않는다).
+- 단축어는 `https://<주소>/`를 연다(동작 버튼을 누를 때마다 새 탭). 페이지는 하던 대화를 이어서 보여 준다(아래 "이어 보기").
+- `https://<주소>/#q=<인코딩된 질문>[&web=1][&m=h|s|o]` 링크도 된다. 조각(fragment)이라 질문이 Cloudflare·서버 로그에 남지 않고, 읽자마자 주소에서 지운 뒤 새 대화로 보낸다(이때는 이어 보기를 하지 않는다).
+
+### 화면
+- 입력 막대는 한 줄과 그 아래 얇은 줄(28px)이다(데스크톱 막대는 그대로). 첫 줄: 카메라, 입력창(남은 폭 전체, 최대 6줄), 새 대화, 마이크/보내기 자리. 얇은 줄: 왼쪽에 모델 표시, 가운데에 페이지 점 3개(대화·기록·설정, 실제 버튼, 현재 것은 채움, `aria-current`). 기록·설정 아이콘 버튼은 숨긴다. 입력 막대는 모든 페이지에서 보인다. 첫 줄 버튼은 입력창이 늘어나도 아래쪽에 붙는다. 320px 폭에서도 가로로 넘치지 않는다.
+- 보내기(테두리 있는 엔터 아이콘)·카메라·새 대화(연필이 있는 네모)는 마이크와 같은 선 아이콘이다.
+- 페이지는 대화 → 기록 → 설정 순서다. 막대 아래 영역에서 왼쪽으로 밀면 다음, 오른쪽으로 밀면 이전이며 끝에서 되돌아 돌지 않는다. 열어 본 기록은 기록 안의 한 단계다(오른쪽: 목록, 왼쪽: 설정). 설정에서 돌아오면 목록이다. 구현은 `src/web/swipe.ts`(터치 이벤트).
+  - 약 10px 뒤 방향을 정하고 |dx| > 1.5|dy|일 때만 가로로 잡는다. 폭의 25% 넘게 또는 빠른 튕김(0.4px/ms·30px 초과)이면 넘어간다. `prefers-reduced-motion`이면 애니메이션이 없다.
+  - 가로로 스크롤되는 요소(코드, 넓은 표), 입력 요소에서 시작한 것, 글자를 선택한 상태, 손가락 두 개는 무시한다.
+  - 웹에서는 페이지를 열거나 닫을 때 입력창에 포커스를 주지 않는다(아이폰 키보드). 설정 화면에서 질문을 보내면 대화 화면으로 돌아온다.
+- 새 대화는 같은 문서에서 비운다(이동·`pushState`·새로고침 없음, 브라우저 뒤로 가기 기록을 만들지 않는다). 답을 받는 중이었다면 그때까지의 답에 `(새 대화를 시작해 중단된 답변입니다)`를 붙여 같은 대화의 기록으로 저장한다(CLI는 서버가, API는 페이지가 저장).
+- 카메라 버튼은 숨긴 `<input type="file" accept="image/*" capture="environment">`를 탭 안에서 바로 연다. 고른 사진은 붙여넣기 등과 같은 첨부 경로(축소, 최대 5개)를 거치며 자동 전송하지 않는다.
+
+### HTTP 계약 요약
+- 페이지마다 무작위 `clientId`. SSE를 뺀 `/api/*`는 `X-PopSearch-Client` 헤더가 없으면 403. CORS 헤더는 보내지 않는다.
+- `POST /api/invoke/<cmd>`: 본문은 Tauri `invoke` 인자 JSON 그대로. 실패는 400 `{"error"}`.
+- `ask`에는 웹 전용 필드가 둘 더 있다. `record: {conversationId, question, images, seen}`는 서버가 턴을 저장할 때 쓰는 값이고, `seen`은 이 턴이 끝난 뒤의 `seenCounts`(`api` 제외)다. 서버는 `seen`을 해석하지 않으며, 넘겨받기(`reset: true`)면 물은 컨텍스트(`<model>` 또는 `<model>:web`) 항목만 남긴다.
+- `resume {}`: 페이지를 불러올 때 한 번. `null` 또는 `{conversation, seen, running: null | {question, images, model, web}}`(아래 "이어 보기").
+- CLI의 `popsearch://done`에는 저장한 대화의 `conversationId`가 붙는다. 없으면(저장 실패) 페이지가 `history_add`로 저장한다.
+- `GET /api/events?client=&last=`: SSE. 첫 프레임 `hello`(서버 시작마다 바뀌는 `boot`), 이후 id가 증가하는 `popsearch://*` 이벤트. 클라이언트별 현재 턴을 버퍼에 두고 재접속 때 다시 보낸다. 15초 keep-alive.
+- `/api/anthropic/v1/messages`·`/v1/models`: 서버의 키를 붙여 스트리밍 중계. 다른 경로는 404.
+- `/healthz`: 인증 없이 200.
+
+### CLI 세션 소유권
+- CLI 세션 묶음은 하나이고 소유자(`clientId`)도 하나다.
+- 소유자의 `ask`는 이어서 묻고, 소유자가 아닌데 `takeover`면 새 대화를 시작해 소유자가 된다(이전 소유자가 답을 받는 중이면 중단 안내). `takeover`가 아니면 409 `session-lost`이고, 클라이언트는 전체 대화를 담아 `takeover`로 한 번 다시 보낸다.
+- CLI 프로세스는 기본으로 계속 켜 둔다(`POPSEARCH_CLI_IDLE_MINUTES=0`). 이때 공급자가 `cli`면 서버 시작 때 미리 띄운다. 0보다 크면 그 시간(분) 동안 쓰지 않을 때 프로세스를 끝내고 소유자를 비운다. 정수가 아닌 값이면 시작을 거부한다.
+- 6시간 넘게 끊긴 클라이언트의 버퍼는 버린다(위 설정과 무관).
+
+### 이어 보기
+- 서버는 현재 대화 `{conversationId, at}`를 `/data/current.json`에 둔다(임시 파일 + 이름 바꾸기). 턴을 저장할 때마다(서버 또는 `history_add`) 갱신하고, 어느 페이지에서든 `new_conversation`을 부르거나 그 대화를 삭제하면 지운다.
+- `resume`:
+  - 답이 나오는 중이면 CLI 세션은 건드리지 않고 소유권과 현재 턴의 버퍼를 호출한 페이지로 옮긴다(SSE가 처음부터 다시 보낸다). 이전 페이지에는 `다른 창에서 이어서 보고 있습니다.`를 보낸다.
+  - 아니면 현재 대화의 `at`이 1시간 이내일 때 그 대화를 준다. CLI 세션이 아직 그 대화를 가지고 있으면 소유권도 옮기고 `seen`을 준다(다음 질문에 이전 대화를 다시 보내지 않는다). 아니면 `seen`은 `{}`이고 다음 질문에 대화 전체를 담는다.
+  - 그 밖에는 `null`.
+- `seen`은 그것을 만든 세션이 살아 있는 동안만 유효하다(`new_conversation`, 세션 재시작, 유휴 종료, 넘겨받기에서 지운다). 오류로 끝난 턴은 `seen`을 바꾸지 않는다.
+- 페이지는 `#q=` 조각이 없을 때 설정을 읽은 뒤 `resume`을 부르고, 대화를 보여 준 뒤 끝으로 스크롤한다(입력창에 포커스를 주지 않는다). 응답 전(최대 5초)의 전송은 기다리고, 실패하면 조용히 빈 화면이며, 그사이 새 대화를 시작했으면 응답을 버린다.
+
+### 인증 (두 겹)
+1. Cloudflare Access: 본인 이메일만 허용. 터널 경로의 **Protect with Access**를 켜면 `cloudflared`도 서버에 넘기기 전에 토큰을 검사한다.
+2. 서버: 정적 파일을 포함한 모든 요청의 `Cf-Access-Jwt-Assertion`을 검증(RS256, `kid`, `aud`, `iss`, `exp`, `nbf`). `CF_ACCESS_TEAM_DOMAIN`·`CF_ACCESS_AUD`가 없으면 시작을 거부한다(`POPSEARCH_INSECURE_NO_AUTH=1`은 로컬 시험용).
+
+### 키 처리
+- API 키는 `POPSEARCH_API_KEY`로 서버에만 있고 브라우저로 보내지 않는다(`get_api_key`는 `server` 또는 `null`).
+- `ANTHROPIC_API_KEY`라는 이름은 쓰지 않는다(`claude` 자식 프로세스가 API로 과금하게 된다). 서버는 시작할 때 두 변수를 환경에서 지운다.
+- CLI 토큰은 `CLAUDE_CODE_OAUTH_TOKEN`(`claude setup-token`). Claude Code는 2.1.358로 고정하고 자동 업데이트를 끈다.
+- 질문·답·키·토큰은 로그에 남기지 않는다.
+
+### 기록
+- 서버의 `/data`(Docker 볼륨)에 `history.db`·`settings.json`·`current.json`을 둔다. 데스크톱 기록과 합치지 않는다.
+- CLI 턴은 서버가 저장한다. `done`이면 이벤트를 보내기 전에 질문·이미지·답 전체·모델·웹 검색 여부·모델 ID를 저장하므로 페이지가 모두 닫혀 있어도 남는다. `error`면 저장하지 않는다.
+- 도중에 끊긴 CLI 턴은 그때까지의 답에 안내를 붙여 한 번만 저장한다: 새 대화(세션 재시작 포함) `(새 대화를 시작해 중단된 답변입니다)`, 넘겨받기 `(다른 창에서 새 질문을 시작해 중단된 답변입니다)`, 서버 종료 `(서버가 종료되어 중단된 답변입니다)`.
+- API 턴은 페이지가 `history_add`로 저장한다.
+
+### 제한
+- 전역 단축키, 선택 텍스트 가져오기, 자동 실행, API 키 입력은 웹에 없다.
+- 마이크 버튼은 브라우저 음성 인식(`SpeechRecognition`, iOS Safari는 `webkitSpeechRecognition`)을 쓴다(`src/web/speech.ts`). 지원하고 마이크 장치가 있을 때만 보인다. 첫 줄 오른쪽 끝 한 자리를 보내기 버튼과 함께 쓴다(입력·첨부가 없거나 듣는 중이면 마이크, 그 밖에는 보내기). 듣기를 멈춘 뒤 1.5초 안에 종료 신호가 없으면(Safari) 세션을 중단하고 그때까지의 글자를 남긴다. 받아쓴 글자는 기존 입력 뒤에 붙이고 자동 전송하지 않는다. Safari의 음성 인식은 음성을 Apple로 보낼 수 있다.
+- API 답변은 브라우저가 중계를 직접 받으므로 Safari를 벗어나면 끊길 수 있다. CLI 답변은 서버가 버퍼에 두어 같은 페이지로 돌아오거나 새로 연 페이지에서 이어진다.
+- Access 로그인이 만료된 상태로 연 링크의 질문은 사라진다.
+- 사용자 한 명을 전제로 한다.

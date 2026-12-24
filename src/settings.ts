@@ -1,4 +1,5 @@
 import { invoke } from "@tauri-apps/api/core";
+import { IS_WEB } from "./platform";
 import { availableVersions, refreshModels } from "./provider_api";
 
 export interface Settings {
@@ -162,19 +163,35 @@ export function initSettingsPanel(
     onChange(current);
   }
 
+  // Web only: tells a load apart from a later open or close.
+  let opening = 0;
+
   async function open() {
+    const mine = ++opening;
     if (capturingHotkey) stopCapture();
     showHotkeyMessage("");
+    if (IS_WEB) {
+      // The page is shown at once and takes input when the values have arrived.
+      panel.inert = true;
+      panel.hidden = false;
+      results.hidden = true;
+    }
     current = await loadSettings();
+    if (IS_WEB && mine !== opening) return;
     reflect();
     keyInput.value = "";
     await refreshKeyStatus();
+    if (IS_WEB) {
+      if (mine !== opening) return;
+      panel.inert = false;
+    }
     panel.hidden = false;
     results.hidden = true;
     refreshModels().then(renderModelVersions);
   }
 
   function close(silent = false) {
+    opening++;
     if (capturingHotkey) stopCapture();
     panel.hidden = true;
     results.hidden = false;

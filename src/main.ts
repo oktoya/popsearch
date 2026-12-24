@@ -8,8 +8,12 @@ import { fileToAttachment, rawImageToAttachment, MAX_ATTACHMENTS, type Attachmen
 import { initSettingsPanel, loadSettings, capturingHotkey, type Settings } from "./settings";
 import { normalizeFences, modelDisplayName } from "./export";
 import { initHistoryPanel, type ConversationDetail } from "./history";
+import { IS_WEB } from "./platform";
+import { initWeb, type WebBar } from "./web/init";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
+// Web build only; set by initWeb at the end of this file.
+let webBar: WebBar | null = null;
 if (IS_MAC) document.getElementById("history-btn")?.setAttribute("title", "기록 (Cmd+H)");
 const input = document.getElementById("query") as HTMLTextAreaElement;
 const micBtn = document.getElementById("mic-btn") as HTMLButtonElement;
@@ -132,6 +136,8 @@ let pendingSave: {
   imageCount: number;
   fileNames: string[];
   ctxKey: string;
+  // Web only: taken over from another page, so finishing must not focus the input.
+  resumed?: boolean;
 } | null = null;
 
 interface Turn {
@@ -219,6 +225,8 @@ function updateModelPill() {
   const parsed = parseModel(input.value, attachments.length > 0);
   modelPill.textContent = MODEL_NAMES[parsed.model] + (parsed.prefixed ? " (이번만)" : "");
   modelPill.classList.toggle("once", parsed.prefixed);
+  // Runs after every change of the input or the attachments.
+  if (IS_WEB) webBar?.refresh();
 }
 
 function transcriptToContextText(turns: Turn[]): string {
@@ -250,6 +258,11 @@ function buildProviderText(text: string, ctxKey: string): string {
 // Live (question) screen is visible again: put the caret in the question input.
 function focusQuery() {
   if (historyPanel.isOpen() || panel.isOpen()) return;
+  // On the web this would open the on-screen keyboard.
+  if (IS_WEB) {
+    autoGrow();
+    return;
+  }
   input.focus();
   const n = input.value.length;
   input.setSelectionRange(n, n);
@@ -268,7 +281,7 @@ const panel = initSettingsPanel(
     }
   },
 );
-loadSettings().then((s) => {
+const settingsReady = loadSettings().then((s) => {
   settings = s;
   updateModelPill();
 });
@@ -438,6 +451,31 @@ function renderMessages(body: HTMLElement, conv: ConversationDetail) {
     addSources(a, m.sources ?? []);
   });
   refreshSticky(body);
+}
+
+// The turn that is being answered, at the end of the live conversation.
+function appendTurn(question: HTMLElement, model: string, web: boolean) {
+  const a = document.createElement("div");
+  a.className = "answer";
+  const turn = document.createElement("div");
+  turn.className = "turn";
+  turn.appendChild(question);
+  turn.appendChild(buildAnswerMeta(model, web));
+  turn.appendChild(a);
+  results.appendChild(turn);
+  refreshSticky(results);
+  currentAnswer = a;
+  currentRaw = "";
+}
+
+function conversationTurns(conv: ConversationDetail): Turn[] {
+  return conv.messages.map((m) => ({
+    question: m.question,
+    answer: m.answer,
+    model: m.model,
+    imageCount: m.images.length,
+    fileNames: [],
+  }));
 }
 
 const historyPanel = initHistoryPanel({
@@ -737,9 +775,12 @@ function enableInput(focus: boolean) {
 }
 
 function send(text: string, model: ModelKey, forceWeb = false) {
+  if (IS_WEB) webBar?.abortListening();
   const web = settings.web_search || forceWeb;
   const atts = attachments;
   clearAttachments();
+  // The web bar stays usable on the settings page; the answer is on the chat page.
+  if (IS_WEB) panel.close(true);
   historyPanel.close(true);
   const thumbs: string[] = [];
   const fileNames: string[] = [];
@@ -760,17 +801,7 @@ function send(text: string, model: ModelKey, forceWeb = false) {
     fileNames,
     ctxKey,
   };
-  const a = document.createElement("div");
-  a.className = "answer";
-  const turn = document.createElement("div");
-  turn.className = "turn";
-  turn.appendChild(q);
-  turn.appendChild(buildAnswerMeta(model, web));
-  turn.appendChild(a);
-  results.appendChild(turn);
-  refreshSticky(results);
-  currentAnswer = a;
-  currentRaw = "";
+  appendTurn(q, model, web);
   input.value = "";
   prefixCode = null;
   modelOverride = null;
@@ -786,7 +817,7 @@ function send(text: string, model: ModelKey, forceWeb = false) {
       onStatus: showStatus,
     });
   } else {
-    invoke("ask", {
+    const request = {
       text: providerText,
       model,
       webSearch: web,
@@ -797,7 +828,118 @@ function send(text: string, model: ModelKey, forceWeb = false) {
             ? { kind: "pdf", media_type: "application/pdf", data: a.data, name: a.name }
             : { kind: "text", text: a.text, name: a.name },
       ),
+    };
+    if (IS_WEB) askCliWeb(pendingSave, request);
+    else invoke("ask", request);
+  }
+}
+
+// Web only: the server has one CLI session owner, which another window may take over.
+// The server also saves the turn, so it is told what the history needs.
+async function askCliWeb(save: NonNullable<typeof pendingSave>, request: { text: string }) {
+  const { text, ctxKey } = save;
+  const epoch = convEpoch;
+  const record = {
+    conversationId,
+    question: storedQuestion(save),
+    images: save.thumbs,
+  };
+  const ask = (takeover: boolean) => {
+    // What the sessions will have seen once this turn is done.
+    const seen = Object.fromEntries(Object.entries(seenCounts).filter(([k]) => k !== "api"));
+    seen[ctxKey] = transcript.length + 1;
+    return invoke<{ reset: boolean }>("ask", {
+      ...request,
+      takeover,
+      record: { ...record, seen },
     });
+  };
+  try {
+    let reply: { reset: boolean };
+    try {
+      reply = await ask(Object.keys(seenCounts).length === 0);
+    } catch (e) {
+      if (epoch !== convEpoch) return;
+      if (e !== "session-lost") throw e;
+      seenCounts = {};
+      request.text = buildProviderText(text, ctxKey);
+      reply = await ask(true);
+    }
+    if (epoch === convEpoch && reply.reset) seenCounts = {};
+  } catch (e) {
+    if (epoch === convEpoch) onError(String(e));
+  }
+}
+
+// Web only: the conversation in progress, shown to a newly loaded page.
+interface ResumeReply {
+  conversation: ConversationDetail | null;
+  seen: Record<string, number>;
+  running: { question: string; images: string[]; model: ModelKey; web: boolean } | null;
+}
+
+const RESUME_TIMEOUT_MS = 5000;
+
+// Set while "resume" (or a new conversation waiting for it) is in progress.
+let resuming: Promise<void> | null = null;
+// Events of a resumed answer that arrive before the reply that shows it.
+let heldEvents: (() => void)[] | null = null;
+
+function deliver(apply: () => void) {
+  if (heldEvents) heldEvents.push(apply);
+  else apply();
+}
+
+function showResumed({ conversation, seen, running }: ResumeReply) {
+  if (conversation) {
+    renderMessages(results, conversation);
+    transcript = conversationTurns(conversation);
+    conversationId = conversation.id;
+  }
+  seenCounts = { ...seen };
+  if (running) {
+    const { question, images, model, web } = running;
+    pendingSave = {
+      text: question,
+      thumbs: images,
+      provider: "cli",
+      model,
+      web,
+      imageCount: images.length,
+      fileNames: [],
+      ctxKey: web ? model + ":web" : model,
+      resumed: true,
+    };
+    appendTurn(buildQuestion(question, images), model, web);
+    input.disabled = true;
+  }
+  follow = true;
+  scrollToBottom();
+}
+
+async function resumeConversation() {
+  const epoch = convEpoch;
+  heldEvents = [];
+  let timer = 0;
+  try {
+    const reply = await Promise.race([
+      settingsReady.then(() => invoke<ResumeReply | null>("resume")),
+      new Promise<null>((resolve) => {
+        timer = window.setTimeout(resolve, RESUME_TIMEOUT_MS, null);
+      }),
+    ]);
+    const events = heldEvents;
+    heldEvents = null;
+    // Ignored when the user has started a new conversation meanwhile.
+    if (reply && epoch === convEpoch) {
+      showResumed(reply);
+      events.forEach((apply) => apply());
+    }
+  } catch (_) {
+    // start empty
+  } finally {
+    clearTimeout(timer);
+    heldEvents = null;
   }
 }
 
@@ -890,7 +1032,45 @@ function onChunk(text: string) {
   scheduleRender();
 }
 
-async function onDone(sources: Source[] = [], modelId?: string | null) {
+// The question as the history keeps it.
+function storedQuestion(save: NonNullable<typeof pendingSave>): string {
+  return save.text + save.fileNames.map((n) => `\n(첨부: ${n})`).join("");
+}
+
+function addToHistory(
+  save: NonNullable<typeof pendingSave>,
+  answer: string,
+  sources: Source[],
+  modelId?: string | null,
+) {
+  return invoke<number>("history_add", {
+    conversationId,
+    provider: save.provider,
+    model: save.model,
+    question: storedQuestion(save),
+    images: save.thumbs,
+    answer,
+    sources,
+    web: save.web,
+    modelId: modelId ?? null,
+  });
+}
+
+// Web only: keeps the turn whose answer a new conversation cuts off.
+function saveInterrupted() {
+  const save = pendingSave;
+  if (!save) return;
+  // Cleared first, so a late "done" cannot save it again.
+  pendingSave = null;
+  // The server saves CLI turns itself.
+  if (save.provider !== "api") return;
+  return addToHistory(save, currentRaw + "\n\n(새 대화를 시작해 중단된 답변입니다)", []).catch(
+    () => {},
+  );
+}
+
+// savedId: the server has saved the turn (web CLI) in this conversation.
+async function onDone(sources: Source[] = [], modelId?: string | null, savedId?: number) {
   showStatus(null);
   cancelPendingRender();
   if (currentAnswer) {
@@ -916,29 +1096,24 @@ async function onDone(sources: Source[] = [], modelId?: string | null) {
     });
     seenCounts[save.ctxKey] = transcript.length;
     const epoch = convEpoch;
-    try {
-      const id = await invoke<number>("history_add", {
-        conversationId,
-        provider: save.provider,
-        model: save.model,
-        question: save.text + save.fileNames.map((n) => `\n(첨부: ${n})`).join(""),
-        images: save.thumbs,
-        answer: currentRaw,
-        sources,
-        web: save.web,
-        modelId: modelId ?? null,
-      });
-      if (epoch === convEpoch) conversationId = id;
-    } catch (_) {
-      // history is best-effort; do not block the conversation
+    if (savedId !== undefined) {
+      conversationId = savedId;
+    } else {
+      try {
+        const id = await addToHistory(save, currentRaw, sources, modelId);
+        if (epoch === convEpoch) conversationId = id;
+      } catch (_) {
+        // history is best-effort; do not block the conversation
+      }
     }
   }
-  enableInput(true);
+  enableInput(!save?.resumed);
 }
 
 function onError(message: string) {
   showStatus(null);
   cancelPendingRender();
+  const resumed = pendingSave?.resumed;
   pendingSave = null;
   if (currentAnswer) {
     currentRaw = "";
@@ -949,7 +1124,7 @@ function onError(message: string) {
     }
     currentAnswer.classList.add("error");
   }
-  enableInput(true);
+  enableInput(!resumed);
 }
 
 function isAuthError(msg: string): boolean {
@@ -1010,10 +1185,16 @@ function renderLoginPrompt(el: HTMLElement, original: string) {
   });
 }
 
-listen<{ text: string }>("popsearch://chunk", (e) => onChunk(e.payload.text));
-listen<{ text: string | null }>("popsearch://status", (e) => showStatus(e.payload.text));
-listen<{ model?: string | null }>("popsearch://done", (e) => onDone([], e.payload?.model));
-listen<{ message: string }>("popsearch://error", (e) => onError(e.payload.message));
+listen<{ text: string }>("popsearch://chunk", (e) => deliver(() => onChunk(e.payload.text)));
+listen<{ text: string | null }>("popsearch://status", (e) =>
+  deliver(() => showStatus(e.payload.text)),
+);
+listen<{ model?: string | null; conversationId?: number }>("popsearch://done", (e) =>
+  deliver(() => onDone([], e.payload?.model, e.payload?.conversationId)),
+);
+listen<{ message: string }>("popsearch://error", (e) =>
+  deliver(() => onError(e.payload.message)),
+);
 
 async function onResultsClick(e: MouseEvent) {
   const target = e.target as HTMLElement;
@@ -1061,7 +1242,31 @@ document.getElementById("history-view-body")!.addEventListener("click", onResult
 initStickyQuestion(results);
 initStickyQuestion(document.getElementById("history-view-body")!);
 
+// On the web an unreachable server must not leave the screen half reset.
+function newBackendConversation() {
+  if (!IS_WEB) return invoke("new_conversation");
+  // After "resume", so that the server does not hand this page the old conversation
+  // once the new one has been started.
+  const pending = resuming;
+  const request = Promise.resolve(pending)
+    .then(() => invoke("new_conversation"))
+    .catch(() => {});
+  if (pending) {
+    // A send that is waiting for "resume" must wait for this too.
+    const next: Promise<void> = request.then(() => {
+      if (resuming === next) resuming = null;
+    });
+    resuming = next;
+  }
+  return request;
+}
+
 async function resetAll() {
+  let saving: Promise<unknown> | undefined;
+  if (IS_WEB) {
+    webBar?.abortListening();
+    saving = saveInterrupted();
+  }
   showStatus(null);
   cancelPendingRender();
   convEpoch++;
@@ -1070,7 +1275,9 @@ async function resetAll() {
   transcript = [];
   seenCounts = {};
   resetConversation();
-  await invoke("new_conversation");
+  // Saved first: the server would otherwise make it the current conversation again.
+  if (saving) await saving;
+  await newBackendConversation();
   results.textContent = "";
   currentAnswer = null;
   input.value = "";
@@ -1085,16 +1292,10 @@ async function continueFrom(conv: ConversationDetail) {
   cancelPendingRender();
   convEpoch++;
   pendingSave = null;
-  transcript = conv.messages.map((m) => ({
-    question: m.question,
-    answer: m.answer,
-    model: m.model,
-    imageCount: m.images.length,
-    fileNames: [],
-  }));
+  transcript = conversationTurns(conv);
   seenCounts = {};
   resetConversation();
-  await invoke("new_conversation");
+  await newBackendConversation();
   results.textContent = "";
   currentAnswer = null;
   renderMessages(results, conv);
@@ -1133,6 +1334,15 @@ function submitQuery(forceWeb: boolean) {
   const parsed = parseModel(input.value, attachments.length > 0);
   const text = parsed.text;
   if (text.trim() === "" && attachments.length === 0) return;
+  if (IS_WEB) webBar?.abortListening();
+  if (IS_WEB && resuming) {
+    // The conversation it continues is not on the screen yet.
+    resuming.then(() => {
+      // A resumed answer in progress: the text stays in the input.
+      if (!input.disabled) submitQuery(forceWeb);
+    });
+    return;
+  }
   if (historyPanel.isViewing()) {
     const conv = historyPanel.viewing();
     if (!conv) return;
@@ -1217,13 +1427,18 @@ function startDictationEngine() {
   return invoke("start_dictation");
 }
 
+let micDevicePresent = false;
+
 async function updateMicVisibility() {
   try {
     const devices = await navigator.mediaDevices.enumerateDevices();
-    micBtn.hidden = !devices.some((d) => d.kind === "audioinput");
+    micDevicePresent = devices.some((d) => d.kind === "audioinput");
   } catch {
-    micBtn.hidden = false;
+    micDevicePresent = true;
   }
+  // On the web the mic shares a slot with the send button (src/web/init.ts).
+  if (IS_WEB) webBar?.refresh();
+  else micBtn.hidden = !micDevicePresent;
 }
 
 if (IS_MAC) micBtn.setAttribute("title", "음성 입력 (마이크 키 또는 Control 두 번)");
@@ -1234,26 +1449,29 @@ try {
   // mediaDevices unavailable: the button stays visible.
 }
 
-micBtn.addEventListener("mousedown", (e) => e.preventDefault());
-micBtn.addEventListener("click", async () => {
-  if (input.disabled) return;
-  input.focus();
-  input.setSelectionRange(input.value.length, input.value.length);
-  micBtn.classList.add("pressed");
-  clearTimeout(micPressedTimer);
-  micPressedTimer = window.setTimeout(() => micBtn.classList.remove("pressed"), 600);
-  invoke("set_suppress_hide", { value: true });
-  try {
-    await startDictationEngine();
-  } catch {
-    // ignore
-  } finally {
-    clearTimeout(micSuppressTimer);
-    micSuppressTimer = window.setTimeout(() => {
-      invoke("set_suppress_hide", { value: false });
-    }, 2000);
-  }
-});
+// The web build has its own mic handling (src/web/init.ts).
+if (!IS_WEB) {
+  micBtn.addEventListener("mousedown", (e) => e.preventDefault());
+  micBtn.addEventListener("click", async () => {
+    if (input.disabled) return;
+    input.focus();
+    input.setSelectionRange(input.value.length, input.value.length);
+    micBtn.classList.add("pressed");
+    clearTimeout(micPressedTimer);
+    micPressedTimer = window.setTimeout(() => micBtn.classList.remove("pressed"), 600);
+    invoke("set_suppress_hide", { value: true });
+    try {
+      await startDictationEngine();
+    } catch {
+      // ignore
+    } finally {
+      clearTimeout(micSuppressTimer);
+      micSuppressTimer = window.setTimeout(() => {
+        invoke("set_suppress_hide", { value: false });
+      }, 2000);
+    }
+  });
+}
 
 let escHidePending = false;
 
@@ -1371,3 +1589,40 @@ window.addEventListener("keyup", (e) => {
     historyPanel.toggle();
   }
 });
+
+if (IS_WEB) {
+  webBar = initWeb({
+    settingsReady,
+    resume: () => {
+      const request: Promise<void> = resumeConversation().then(() => {
+        if (resuming === request) resuming = null;
+      });
+      resuming = request;
+    },
+    newConversation: async () => {
+      panel.close(true);
+      historyPanel.close(true);
+      await resetAll();
+    },
+    submit: () => submitQuery(false),
+    send: (text, model, web) => send(text, model ?? defaultModel(), web),
+    hasAttachments: () => attachments.length > 0,
+    hasMicDevice: () => micDevicePresent,
+    addFiles,
+    autoGrow,
+    showError: showAttachError,
+    showChat: () => {
+      panel.close(true);
+      historyPanel.close(true);
+    },
+    showHistory: () => {
+      // open() also closes the settings panel.
+      if (historyPanel.isViewing()) historyPanel.showList();
+      else historyPanel.open();
+    },
+    showSettings: () => {
+      historyPanel.close(true);
+      panel.open();
+    },
+  });
+}

@@ -1,8 +1,8 @@
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
 use std::fs;
+use std::path::Path;
 use std::sync::Mutex;
-use tauri::{AppHandle, Manager};
 
 pub struct History(pub Mutex<Connection>);
 
@@ -105,10 +105,11 @@ fn init(conn: &Connection) -> rusqlite::Result<()> {
     Ok(())
 }
 
-pub fn open(app: &AppHandle) -> Result<History, String> {
-    let dir = app.path().app_data_dir().map_err(|e| e.to_string())?;
-    fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
-    let conn = Connection::open(dir.join("history.db")).map_err(|e| e.to_string())?;
+pub fn open_at(path: &Path) -> Result<History, String> {
+    if let Some(dir) = path.parent() {
+        fs::create_dir_all(dir).map_err(|e| e.to_string())?;
+    }
+    let conn = Connection::open(path).map_err(|e| e.to_string())?;
     init(&conn).map_err(|e| e.to_string())?;
     Ok(History(Mutex::new(conn)))
 }
@@ -140,7 +141,7 @@ fn escape_like(q: &str) -> String {
     out
 }
 
-fn add(
+pub fn add(
     conn: &Connection,
     conversation_id: Option<i64>,
     provider: &str,
@@ -181,7 +182,7 @@ fn add(
     Ok(cid)
 }
 
-fn list(conn: &Connection, query: &str, limit: i64) -> rusqlite::Result<Vec<ConversationSummary>> {
+pub fn list(conn: &Connection, query: &str, limit: i64) -> rusqlite::Result<Vec<ConversationSummary>> {
     let map = |r: &rusqlite::Row| {
         Ok(ConversationSummary {
             id: r.get(0)?,
@@ -211,7 +212,7 @@ fn list(conn: &Connection, query: &str, limit: i64) -> rusqlite::Result<Vec<Conv
     }
 }
 
-fn get(conn: &Connection, id: i64) -> rusqlite::Result<ConversationDetail> {
+pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<ConversationDetail> {
     let (title, provider, model, created_at) = conn.query_row(
         "SELECT title, provider, model, created_at FROM conversations WHERE id = ?1",
         params![id],
@@ -253,65 +254,9 @@ fn get(conn: &Connection, id: i64) -> rusqlite::Result<ConversationDetail> {
     })
 }
 
-fn delete(conn: &Connection, id: i64) -> rusqlite::Result<()> {
+pub fn delete(conn: &Connection, id: i64) -> rusqlite::Result<()> {
     conn.execute("DELETE FROM conversations WHERE id = ?1", params![id])?;
     Ok(())
-}
-
-#[tauri::command]
-pub fn history_add(
-    state: tauri::State<History>,
-    conversation_id: Option<i64>,
-    provider: String,
-    model: String,
-    question: String,
-    images: Vec<String>,
-    answer: String,
-    sources: Option<Vec<Source>>,
-    web: Option<bool>,
-    model_id: Option<String>,
-) -> Result<i64, String> {
-    let conn = state.0.lock().map_err(|e| e.to_string())?;
-    add(
-        &conn,
-        conversation_id,
-        &provider,
-        &model,
-        &question,
-        &images,
-        &answer,
-        &sources.unwrap_or_default(),
-        web.unwrap_or(false),
-        model_id.as_deref(),
-    )
-    .map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn history_list(
-    state: tauri::State<History>,
-    query: String,
-    limit: i64,
-) -> Result<Vec<ConversationSummary>, String> {
-    let conn = state.0.lock().map_err(|e| e.to_string())?;
-    list(&conn, &query, limit).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn history_get(state: tauri::State<History>, id: i64) -> Result<ConversationDetail, String> {
-    let conn = state.0.lock().map_err(|e| e.to_string())?;
-    get(&conn, id).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn history_delete(state: tauri::State<History>, id: i64) -> Result<(), String> {
-    let conn = state.0.lock().map_err(|e| e.to_string())?;
-    delete(&conn, id).map_err(|e| e.to_string())
-}
-
-#[tauri::command]
-pub fn save_text_file(path: String, content: String) -> Result<(), String> {
-    fs::write(path, content).map_err(|e| e.to_string())
 }
 
 #[cfg(test)]

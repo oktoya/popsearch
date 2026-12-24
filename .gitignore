@@ -4,3 +4,6 @@ src-tauri/target/
 .claude/settings.local.json
 release/
 .DS_Store
+server/target/
+dist-web/
+.env

@@ -5,7 +5,12 @@ use std::process::{Child, ChildStdin, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
-use tauri::{AppHandle, Emitter};
+/// What the CLI provider needs from its host app (desktop or web server).
+pub trait Host: Clone + Send + 'static {
+    fn emit(&self, event: &str, payload: serde_json::Value);
+    fn web_search(&self) -> bool;
+    fn default_model(&self) -> String;
+}
 
 pub const SYSTEM_PROMPT: &str = "You are PopSearch, a fast answer assistant opened from a desktop search bar. Answer in the language of the user's question. Be concise and direct; lead with the answer. Never invent facts, names, or relationships: if you are not sure about any fact, say plainly that you are not certain instead of guessing, and suggest turning on web search when it would help. Use Markdown when it helps (lists, tables, code blocks). Code blocks must always state the language. If the content of a code block itself contains a line of three backticks, fence that block with four or more backticks (one more than the longest backtick run inside). When you use web search, include the most relevant source URLs inline as Markdown links, using only URLs that appear in your search results; never invent or guess URLs. If you did not search, do not write URLs unless you are certain they exist. When the user asks for images or videos, give direct links to the pages or videos you found (for example YouTube links) instead of only suggesting search terms. For image or video requests, do not stop at search result page links: without being asked, open the most relevant result pages with your web fetch tool and give the direct image URLs (or video URLs) found in them, so they can be previewed. For photos of a person, thing, or place, prefer news articles and profile pages over Wikipedia, which often has no photo. When you use the web fetch tool to find images, explicitly ask it to list the page's og:image URL and every main-content image URL (img src) exactly as written, with their captions; a general summary request drops image URLs. If a page gives no usable image URL, open the next result, up to four pages in total, before saying you could not find one. When the user asks for images, files, or links that are inside a specific web page, open that page with your web fetch tool and give the URLs exactly as they appear in the fetched content; complete protocol-relative URLs (starting with //) with https:, and relative paths with the page's origin. Prefer the page's main content images over icons. Always write URLs as Markdown links like [title](URL) or wrap a bare URL in angle brackets like <URL>, so that text next to a URL is never mistaken for part of it.";
 
@@ -220,7 +225,7 @@ pub struct CliSession {
 }
 
 impl CliSession {
-    pub fn spawn(app: &AppHandle, model: &str, web_search: bool) -> Result<CliSession, String> {
+    pub fn spawn<H: Host>(app: &H, model: &str, web_search: bool) -> Result<CliSession, String> {
         let bin = find_claude_bin().ok_or_else(|| NOT_FOUND_MSG.to_string())?;
         let mut cmd = Command::new(bin);
         cmd.args(["-p", "--model", model, "--effort", effort_for(model)]);
@@ -287,19 +292,19 @@ impl CliSession {
                             }
                             if status_shown {
                                 status_shown = false;
-                                let _ = app.emit(
+                                app.emit(
                                     "popsearch://status",
                                     serde_json::json!({ "text": serde_json::Value::Null }),
                                 );
                             }
-                            let _ = app.emit("popsearch://chunk", serde_json::json!({ "text": text }));
+                            app.emit("popsearch://chunk", serde_json::json!({ "text": text }));
                         }
                         Some(CliEvent::Status(text)) => {
                             if killed.load(Ordering::SeqCst) {
                                 continue;
                             }
                             status_shown = text.is_some();
-                            let _ = app.emit("popsearch://status", serde_json::json!({ "text": text }));
+                            app.emit("popsearch://status", serde_json::json!({ "text": text }));
                         }
                         Some(CliEvent::Model(model)) => {
                             turn_model.get_or_insert(model);
@@ -309,7 +314,7 @@ impl CliSession {
                             in_flight.store(false, Ordering::SeqCst);
                             let model = turn_model.take();
                             if !killed.load(Ordering::SeqCst) {
-                                let _ = app.emit("popsearch://done", serde_json::json!({ "model": model }));
+                                app.emit("popsearch://done", serde_json::json!({ "model": model }));
                             }
                         }
                         Some(CliEvent::Error(message)) => {
@@ -317,7 +322,7 @@ impl CliSession {
                             turn_model = None;
                             in_flight.store(false, Ordering::SeqCst);
                             if !killed.load(Ordering::SeqCst) {
-                                let _ = app.emit(
+                                app.emit(
                                     "popsearch://error",
                                     serde_json::json!({ "message": message }),
                                 );
@@ -328,7 +333,7 @@ impl CliSession {
                 }
                 exited.store(true, Ordering::SeqCst);
                 if in_flight.swap(false, Ordering::SeqCst) && !killed.load(Ordering::SeqCst) {
-                    let _ = app.emit(
+                    app.emit(
                         "popsearch://error",
                         serde_json::json!({ "message": "CLI 프로세스가 종료되었습니다" }),
                     );
@@ -386,12 +391,12 @@ pub struct Manager {
     inner: Arc<Mutex<Sessions>>,
 }
 
-fn web_search_on(app: &AppHandle) -> bool {
-    crate::settings::get_settings(app.clone()).web_search
+fn web_search_on<H: Host>(app: &H) -> bool {
+    app.web_search()
 }
 
-fn default_model(app: &AppHandle) -> &'static str {
-    normalize_model(&crate::settings::get_settings(app.clone()).default_model)
+fn default_model<H: Host>(app: &H) -> &'static str {
+    normalize_model(&app.default_model())
 }
 
 impl Manager {
@@ -402,7 +407,7 @@ impl Manager {
     }
 
     /// Spawn the default-model current session and spare in the background (does not block).
-    pub fn warm_up(&self, app: &AppHandle) {
+    pub fn warm_up<H: Host>(&self, app: &H) {
         let inner = self.inner.clone();
         let app = app.clone();
         std::thread::spawn(move || {
@@ -432,7 +437,7 @@ impl Manager {
         });
     }
 
-    fn spawn_spare_background(&self, app: &AppHandle) {
+    fn spawn_spare_background<H: Host>(&self, app: &H) {
         let inner = self.inner.clone();
         let app = app.clone();
         std::thread::spawn(move || {
@@ -452,9 +457,9 @@ impl Manager {
         });
     }
 
-    pub fn ask(
+    pub fn ask<H: Host>(
         &self,
-        app: &AppHandle,
+        app: &H,
         model: &str,
         web: bool,
         text: &str,
@@ -474,11 +479,11 @@ impl Manager {
             g.current.get_mut(&key).unwrap().send(text, attachments)
         })();
         if let Err(message) = result {
-            let _ = app.emit("popsearch://error", serde_json::json!({ "message": message }));
+            app.emit("popsearch://error", serde_json::json!({ "message": message }));
         }
     }
 
-    pub fn new_conversation(&self, app: &AppHandle) {
+    pub fn new_conversation<H: Host>(&self, app: &H) {
         {
             let mut g = self.inner.lock().unwrap();
             for (_, mut old) in g.current.drain() {
@@ -498,7 +503,7 @@ impl Manager {
     }
 
     /// Kill every session and spawn fresh ones (used when the web search setting changes).
-    pub fn reset_sessions(&self, app: &AppHandle) {
+    pub fn reset_sessions<H: Host>(&self, app: &H) {
         self.kill_all();
         self.warm_up(app);
     }
@@ -577,7 +582,7 @@ impl Drop for LoginGuard {
 }
 
 /// Runs `claude auth login` (the CLI opens the browser) and verifies with `claude auth status`.
-pub fn run_login(app: &AppHandle) -> Result<(), String> {
+pub fn run_login<H: Host>(app: &H) -> Result<(), String> {
     if LOGIN_RUNNING.swap(true, Ordering::SeqCst) {
         return Err("이미 로그인 진행 중입니다.".to_string());
     }
@@ -605,7 +610,7 @@ pub fn run_login(app: &AppHandle) -> Result<(), String> {
             for line in BufReader::new(stream).lines().map_while(Result::ok) {
                 if let Some(url) = first_https_url(&line) {
                     if !url_sent.swap(true, Ordering::SeqCst) {
-                        let _ = app.emit("popsearch://login-url", serde_json::json!({ "url": url }));
+                        app.emit("popsearch://login-url", serde_json::json!({ "url": url }));
                     }
                 }
                 let mut o = output.lock().unwrap();

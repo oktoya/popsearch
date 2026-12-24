@@ -1,5 +1,6 @@
 import { invoke } from "@tauri-apps/api/core";
 import { saveConversationMarkdown } from "./export";
+import { IS_WEB } from "./platform";
 import type { Source } from "./provider_api";
 
 export interface HistoryMessage {
@@ -37,6 +38,8 @@ export interface HistoryPanel {
   viewing: () => ConversationDetail | null;
   isListOpen: () => boolean;
   focusSearch: () => void;
+  open: () => Promise<void>;
+  showList: () => Promise<void>;
 }
 
 export function initHistoryPanel(opts: {
@@ -60,6 +63,8 @@ export function initHistoryPanel(opts: {
 
   let viewing: ConversationDetail | null = null;
   let debounce = 0;
+  // Web only: a conversation still loading when the page changed is not shown.
+  let navigation = 0;
 
   async function refreshList() {
     const items = await invoke<ConversationSummary[]>("history_list", {
@@ -128,7 +133,9 @@ export function initHistoryPanel(opts: {
   }
 
   async function openConversation(id: number) {
+    const mine = ++navigation;
     const conv = await invoke<ConversationDetail>("history_get", { id });
+    if (IS_WEB && mine !== navigation) return;
     viewing = conv;
     viewTitle.textContent = conv.title;
     viewBody.textContent = "";
@@ -140,6 +147,7 @@ export function initHistoryPanel(opts: {
   }
 
   async function showList() {
+    navigation++;
     viewing = null;
     opts.onViewChange?.(null);
     view.hidden = true;
@@ -147,7 +155,8 @@ export function initHistoryPanel(opts: {
     panel.hidden = false;
     results.hidden = true;
     await refreshList();
-    search.focus();
+    // On the web this would open the on-screen keyboard.
+    if (!IS_WEB) search.focus();
   }
 
   async function open() {
@@ -157,6 +166,7 @@ export function initHistoryPanel(opts: {
   }
 
   function close(silent = false) {
+    navigation++;
     viewing = null;
     opts.onViewChange?.(null);
     panel.hidden = true;
@@ -221,6 +231,10 @@ export function initHistoryPanel(opts: {
     isViewing: () => !view.hidden,
     viewing: () => viewing,
     isListOpen: () => !panel.hidden,
-    focusSearch: () => search.focus(),
+    focusSearch: () => {
+      if (!IS_WEB) search.focus();
+    },
+    open,
+    showList,
   };
 }

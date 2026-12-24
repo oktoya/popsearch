@@ -1,6 +1,20 @@
 import Anthropic from "@anthropic-ai/sdk";
 import { invoke } from "@tauri-apps/api/core";
 import type { Attachment } from "./images";
+import { CLIENT_HEADER, CLIENT_ID, IS_WEB } from "./platform";
+
+// On the web, requests go through the server's proxy, which holds the real key.
+function createClient(apiKey: string): Anthropic {
+  if (IS_WEB) {
+    return new Anthropic({
+      apiKey,
+      dangerouslyAllowBrowser: true,
+      baseURL: location.origin + "/api/anthropic",
+      defaultHeaders: { [CLIENT_HEADER]: CLIENT_ID },
+    });
+  }
+  return new Anthropic({ apiKey, dangerouslyAllowBrowser: true });
+}
 
 export interface ApiHandlers {
   onChunk: (text: string) => void;
@@ -77,7 +91,7 @@ async function fetchModels(): Promise<void> {
     const key = await invoke<string | null>("get_api_key");
     if (!key) return;
     modelsFetched = true;
-    const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
+    const client = createClient(key);
     const ids: string[] = [];
     for await (const info of client.models.list(undefined, { timeout: 10000, maxRetries: 0 })) {
       if (parseModelId(info.id)) ids.push(info.id);
@@ -207,7 +221,7 @@ export async function askApi(
     const refresh = refreshModels();
     if (!modelCache) await refresh;
     if (generation !== myGeneration) return;
-    const client = new Anthropic({ apiKey: key, dangerouslyAllowBrowser: true });
+    const client = createClient(key);
 
     let content: string | Anthropic.Beta.BetaContentBlockParam[] = text;
     if (images.length > 0) {
