@@ -831,6 +831,13 @@ html.web #query {
   font-size: 16px;
 }
 
+/* The placeholder stays on one line beside the buttons. */
+html.web #query:placeholder-shown {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
 html.web #model-pill {
   flex: 0 1 auto;
   min-width: 0;
@@ -841,6 +848,7 @@ html.web #model-pill {
 
 html.web #mic-btn,
 html.web #web-camera-btn,
+html.web #web-paste-btn,
 html.web #web-new-btn,
 html.web #web-send-btn {
   flex: none;
@@ -854,6 +862,7 @@ html.web #web-send-btn {
 }
 
 html.web #web-camera-btn,
+html.web #web-paste-btn,
 html.web #web-new-btn,
 html.web #web-send-btn {
   display: inline-flex;
@@ -861,17 +870,20 @@ html.web #web-send-btn {
   justify-content: center;
 }
 
+html.web #web-paste-btn[hidden],
 html.web #web-send-btn[hidden] {
   display: none;
 }
 
 html.web #web-camera-btn,
+html.web #web-paste-btn,
 html.web #web-new-btn {
   opacity: 0.7;
 }
 
 /* Centres the first row buttons on a one-line input; they stay at its bottom. */
 html.web #web-camera-btn,
+html.web #web-paste-btn,
 html.web #web-new-btn,
 html.web #mic-btn,
 html.web #web-send-btn {

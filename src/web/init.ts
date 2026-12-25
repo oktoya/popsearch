@@ -1,5 +1,6 @@
 // Web-only UI: bar layout and buttons, camera, voice input, pages and the "#q=" URL fragment.
 import type { ModelKey } from "../provider_api";
+import { initPaste } from "./paste";
 import { abortSpeech, speechSupported, startSpeech, stopSpeech } from "./speech";
 import { initSwipe } from "./swipe";
 
@@ -50,6 +51,10 @@ const SEND_SHAPES: Shape[] = [
 const CAMERA_SHAPES: Shape[] = [
   ["path", { d: "M3 9a2 2 0 0 1 2-2h2.5L9 4.5h6L16.5 7H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" }],
   ["circle", { cx: "12", cy: "13", r: "3.5" }],
+];
+const CLIPBOARD_SHAPES: Shape[] = [
+  ["path", { d: "M9 4H7a2 2 0 0 0-2 2v13a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V6a2 2 0 0 0-2-2h-2" }],
+  ["rect", { x: "9", y: "2", width: "6", height: "4", rx: "1" }],
 ];
 const COMPOSE_SHAPES: Shape[] = [
   ["path", { d: "M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" }],
@@ -303,6 +308,10 @@ export function initWeb(actions: WebActions): WebBar {
     "사진 찍기",
     () => picker.click(),
   );
+  // Its click handler is added by initPaste.
+  const pasteButton = typeof navigator.clipboard?.read === "function"
+    ? barButton("web-paste-btn", lineIcon("web-icon", CLIPBOARD_SHAPES), "붙여넣기", () => {})
+    : null;
   const newButton = barButton("web-new-btn", lineIcon("web-icon", COMPOSE_SHAPES), "새 대화", () => {
     actions.newConversation().then(() => input.focus());
   });
@@ -321,12 +330,16 @@ export function initWeb(actions: WebActions): WebBar {
   const dots = document.createElement("div");
   dots.id = "web-dots";
   line.append(byId("model-pill"), dots);
-  byId("bar").append(cameraButton, input, newButton, byId("mic-btn"), sendButton, line);
+  byId("bar").append(cameraButton, input);
+  if (pasteButton) byId("bar").append(pasteButton);
+  byId("bar").append(newButton, byId("mic-btn"), sendButton, line);
   const markWebSearch = initWebSearchToggle(actions, line);
   initPages(actions, dots);
   const voice = initVoiceSlot(actions, sendButton);
+  const refreshPaste = pasteButton && initPaste(pasteButton, actions, voice.abortListening);
   const bar: WebBar = {
     refresh: () => {
+      refreshPaste?.();
       voice.refresh();
       markWebSearch();
     },
