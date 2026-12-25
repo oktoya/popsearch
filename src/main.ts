@@ -1432,6 +1432,8 @@ input.addEventListener("keydown", (e) => {
   }
   if (e.key !== "Enter") return;
   if (e.shiftKey) return;
+  // 웹의 터치 기기에서는 키보드 엔터가 줄바꿈이고, 보내기는 화면의 버튼으로 한다.
+  if (IS_WEB && !e.ctrlKey && !e.altKey && !e.metaKey && matchMedia("(pointer: coarse)").matches) return;
   e.preventDefault();
   submitQuery(forceWeb);
 });
