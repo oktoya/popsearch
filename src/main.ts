@@ -125,6 +125,18 @@ let settings: Settings = {
   capture_selection: true,
   default_model: "haiku",
 };
+// Web only: the web search toggle of the bar; null follows the setting.
+let webOverride: boolean | null = null;
+
+function webSearchOn() {
+  return webOverride ?? settings.web_search;
+}
+
+function setWebOverride(value: boolean | null) {
+  webOverride = value;
+  webBar?.refresh();
+}
+
 let conversationId: number | null = null;
 let convEpoch = 0;
 let pendingSave: {
@@ -271,6 +283,7 @@ function focusQuery() {
 
 const panel = initSettingsPanel(
   (s) => {
+    if (s.web_search !== settings.web_search) webOverride = null;
     settings = s;
     updateModelPill();
   },
@@ -776,7 +789,7 @@ function enableInput(focus: boolean) {
 
 function send(text: string, model: ModelKey, forceWeb = false) {
   if (IS_WEB) webBar?.abortListening();
-  const web = settings.web_search || forceWeb;
+  const web = IS_WEB ? forceWeb || webSearchOn() : settings.web_search || forceWeb;
   const atts = attachments;
   clearAttachments();
   // The web bar stays usable on the settings page; the answer is on the chat page.
@@ -897,6 +910,9 @@ function showResumed({ conversation, seen, running }: ResumeReply) {
     conversationId = conversation.id;
   }
   seenCounts = { ...seen };
+  // A new tab keeps web search as the conversation had it.
+  const last = running ?? conversation?.messages[conversation.messages.length - 1];
+  if (webOverride === null && last) setWebOverride(last.web);
   if (running) {
     const { question, images, model, web } = running;
     pendingSave = {
@@ -1270,6 +1286,7 @@ async function resetAll() {
   showStatus(null);
   cancelPendingRender();
   convEpoch++;
+  setWebOverride(null);
   conversationId = null;
   pendingSave = null;
   transcript = [];
@@ -1605,7 +1622,13 @@ if (IS_WEB) {
       await resetAll();
     },
     submit: () => submitQuery(false),
-    send: (text, model, web) => send(text, model ?? defaultModel(), web),
+    send: (text, model, web) => {
+      // A link that asks for web search turns it on for its conversation.
+      if (web) setWebOverride(true);
+      send(text, model ?? defaultModel(), web);
+    },
+    webSearch: webSearchOn,
+    toggleWebSearch: () => setWebOverride(!webSearchOn()),
     hasAttachments: () => attachments.length > 0,
     hasMicDevice: () => micDevicePresent,
     addFiles,

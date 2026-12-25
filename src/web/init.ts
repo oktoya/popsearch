@@ -10,6 +10,9 @@ export interface WebActions {
   newConversation: () => Promise<void>;
   submit: () => void;
   send: (text: string, model: ModelKey | null, web: boolean) => void;
+  // Whether the next question searches the web, and the bar's switch for it.
+  webSearch: () => boolean;
+  toggleWebSearch: () => void;
   hasAttachments: () => boolean;
   hasMicDevice: () => boolean;
   addFiles: (files: File[]) => void;
@@ -22,7 +25,7 @@ export interface WebActions {
 }
 
 export interface WebBar {
-  // Call whenever the input, the attachments or the mic device may have changed.
+  // Call whenever the input, the attachments, the mic device or web search may have changed.
   refresh: () => void;
   abortListening: () => void;
 }
@@ -51,6 +54,12 @@ const CAMERA_SHAPES: Shape[] = [
 const COMPOSE_SHAPES: Shape[] = [
   ["path", { d: "M11 4H6a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2v-5" }],
   ["path", { d: "M18 3a2.1 2.1 0 0 1 3 3l-9 9-4 1 1-4z" }],
+];
+
+const GLOBE_SHAPES: Shape[] = [
+  ["circle", { cx: "12", cy: "12", r: "9" }],
+  ["path", { d: "M3 12h18" }],
+  ["path", { d: "M12 3a14 14 0 0 1 0 18a14 14 0 0 1 0-18z" }],
 ];
 
 const MAX_QUESTION_CHARS = 8000;
@@ -202,6 +211,23 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
   return { refresh, abortListening };
 }
 
+// The web search switch at the right end of the thin line.
+function initWebSearchToggle(actions: WebActions, line: HTMLElement) {
+  const button = document.createElement("button");
+  button.id = "web-search-btn";
+  button.type = "button";
+  button.title = "웹 검색";
+  button.setAttribute("aria-label", "웹 검색");
+  button.append(lineIcon("web-search-icon", GLOBE_SHAPES), "웹 검색");
+  // Keeps the focus (and the on-screen keyboard) as it is.
+  button.addEventListener("mousedown", (e) => e.preventDefault());
+  button.addEventListener("click", () => actions.toggleWebSearch());
+  line.appendChild(button);
+  const mark = () => button.setAttribute("aria-pressed", String(actions.webSearch()));
+  mark();
+  return mark;
+}
+
 const PAGE_NAMES = ["대화", "기록", "설정"];
 
 // Chat, history and settings side by side; an opened conversation is a step inside history.
@@ -296,8 +322,16 @@ export function initWeb(actions: WebActions): WebBar {
   dots.id = "web-dots";
   line.append(byId("model-pill"), dots);
   byId("bar").append(cameraButton, input, newButton, byId("mic-btn"), sendButton, line);
+  const markWebSearch = initWebSearchToggle(actions, line);
   initPages(actions, dots);
-  const bar = initVoiceSlot(actions, sendButton);
+  const voice = initVoiceSlot(actions, sendButton);
+  const bar: WebBar = {
+    refresh: () => {
+      voice.refresh();
+      markWebSearch();
+    },
+    abortListening: voice.abortListening,
+  };
 
   // A newer fragment replaces one that is still starting its conversation.
   let sequence = 0;
