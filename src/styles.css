@@ -1163,6 +1163,12 @@ html.web .web-camera-actions button:disabled {
   cursor: default;
 }
 
+/* The microphone is still opening. */
+html.web #mic-btn.starting {
+  color: var(--q-bubble-edge);
+  opacity: 0.5;
+}
+
 html.web #mic-btn.listening {
   color: var(--q-bubble-edge);
   opacity: 1;

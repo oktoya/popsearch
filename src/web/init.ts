@@ -4,8 +4,6 @@ import { initCamera } from "./camera";
 import { initPaste } from "./paste";
 import {
   abortSpeech,
-  giveUpSpeech,
-  speechDeaf,
   speechSupported,
   startSpeech,
   stopSpeech,
@@ -50,10 +48,6 @@ const SPEECH_ERRORS: Record<string, string> = {
   network: "음성 인식에 연결할 수 없습니다.",
   "audio-capture": "마이크를 사용할 수 없습니다.",
 };
-
-const SPEECH_DEAF =
-  "아이폰 Safari 문제로 음성이 들리지 않습니다. 키보드의 마이크 키를 쓰세요.";
-const USE_KEYBOARD_MIC = "키보드의 마이크 키를 눌러 말하세요.";
 
 // How long a stopped session may take to report its end.
 const STOP_TIMEOUT_MS = 1500;
@@ -157,6 +151,8 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
   const micButton = document.getElementById("mic-btn") as HTMLButtonElement;
   const supported = speechSupported();
   let listening = false;
+  // Whether the listening session hears already.
+  let ready = false;
   // Set while a stopped session has not ended yet (Safari may never report it).
   let stopTimer = 0;
 
@@ -171,12 +167,25 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
     clearTimeout(stopTimer);
     stopTimer = 0;
     listening = on;
-    const label = on ? "듣기 중지" : "음성 입력";
+    ready = false;
+    markButton();
+    refresh();
+  }
+
+  function markButton() {
+    const label = !listening ? "음성 입력" : ready ? "듣기 중지" : "마이크 켜는 중 (눌러서 취소)";
     micButton.title = label;
     micButton.setAttribute("aria-label", label);
-    micButton.setAttribute("aria-pressed", String(on));
-    micButton.classList.toggle("listening", on);
-    refresh();
+    micButton.setAttribute("aria-pressed", String(listening));
+    micButton.classList.toggle("starting", listening && !ready);
+    micButton.classList.toggle("listening", listening && ready);
+  }
+
+  // Leaves a pending stop timer alone.
+  function markReady() {
+    if (!listening || ready) return;
+    ready = true;
+    markButton();
   }
 
   function abortListening() {
@@ -189,7 +198,10 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
     const before = input.value;
     const separator = before === "" || /\s$/.test(before) ? "" : " ";
     const started = startSpeech({
+      onReady: markReady,
       onText: (text) => {
+        // For a browser that never reports the start of the sound.
+        markReady();
         const heard = text.trimStart();
         input.value = heard === "" ? before : before + separator + heard;
         actions.autoGrow();
@@ -199,10 +211,6 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
       onError: (code) => {
         setListening(false);
         if (SPEECH_ERRORS[code]) actions.showError(SPEECH_ERRORS[code]);
-      },
-      onDeaf: () => {
-        setListening(false);
-        actions.showError(SPEECH_DEAF);
       },
     });
     if (started) setListening(true);
@@ -214,14 +222,9 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
     if (listening) {
       stopSpeech();
       // Without an end event the session is dropped; the text so far stays.
-      stopTimer ||= window.setTimeout(giveUpSpeech, STOP_TIMEOUT_MS);
-    } else if (input.disabled) {
-      return;
-    } else if (speechDeaf()) {
-      // Directly in the tap, so that iOS opens the keyboard.
-      input.focus();
-      actions.showError(USE_KEYBOARD_MIC);
-    } else startListening();
+      // (A session still waiting for the microphone has ended already.)
+      if (listening) stopTimer ||= window.setTimeout(abortListening, STOP_TIMEOUT_MS);
+    } else if (!input.disabled) startListening();
   });
 
   // Fired by the user's typing only: what they typed stays.
