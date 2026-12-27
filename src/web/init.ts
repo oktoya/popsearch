@@ -1,7 +1,15 @@
 // Web-only UI: bar layout and buttons, camera, voice input, pages and the "#q=" URL fragment.
 import type { ModelKey } from "../provider_api";
+import { initCamera } from "./camera";
 import { initPaste } from "./paste";
-import { abortSpeech, speechSupported, startSpeech, stopSpeech } from "./speech";
+import {
+  abortSpeech,
+  giveUpSpeech,
+  speechDeaf,
+  speechSupported,
+  startSpeech,
+  stopSpeech,
+} from "./speech";
 import { initSwipe } from "./swipe";
 
 export interface WebActions {
@@ -14,6 +22,9 @@ export interface WebActions {
   // Whether the next question searches the web, and the bar's switch for it.
   webSearch: () => boolean;
   toggleWebSearch: () => void;
+  // The model of the next question, and the bar's button for the next one.
+  modelName: () => string;
+  cycleModel: () => void;
   hasAttachments: () => boolean;
   hasMicDevice: () => boolean;
   addFiles: (files: File[]) => void;
@@ -26,7 +37,8 @@ export interface WebActions {
 }
 
 export interface WebBar {
-  // Call whenever the input, the attachments, the mic device or web search may have changed.
+  // Call whenever the input, the attachments, the mic device, web search or the model may
+  // have changed.
   refresh: () => void;
   abortListening: () => void;
 }
@@ -38,6 +50,10 @@ const SPEECH_ERRORS: Record<string, string> = {
   network: "음성 인식에 연결할 수 없습니다.",
   "audio-capture": "마이크를 사용할 수 없습니다.",
 };
+
+const SPEECH_DEAF =
+  "아이폰 Safari 문제로 음성이 들리지 않습니다. 키보드의 마이크 키를 쓰세요.";
+const USE_KEYBOARD_MIC = "키보드의 마이크 키를 눌러 말하세요.";
 
 // How long a stopped session may take to report its end.
 const STOP_TIMEOUT_MS = 1500;
@@ -184,6 +200,10 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
         setListening(false);
         if (SPEECH_ERRORS[code]) actions.showError(SPEECH_ERRORS[code]);
       },
+      onDeaf: () => {
+        setListening(false);
+        actions.showError(SPEECH_DEAF);
+      },
     });
     if (started) setListening(true);
   }
@@ -194,8 +214,14 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
     if (listening) {
       stopSpeech();
       // Without an end event the session is dropped; the text so far stays.
-      stopTimer ||= window.setTimeout(abortListening, STOP_TIMEOUT_MS);
-    } else if (!input.disabled) startListening();
+      stopTimer ||= window.setTimeout(giveUpSpeech, STOP_TIMEOUT_MS);
+    } else if (input.disabled) {
+      return;
+    } else if (speechDeaf()) {
+      // Directly in the tap, so that iOS opens the keyboard.
+      input.focus();
+      actions.showError(USE_KEYBOARD_MIC);
+    } else startListening();
   });
 
   // Fired by the user's typing only: what they typed stays.
@@ -229,6 +255,21 @@ function initWebSearchToggle(actions: WebActions, line: HTMLElement) {
   button.addEventListener("click", () => actions.toggleWebSearch());
   line.appendChild(button);
   const mark = () => button.setAttribute("aria-pressed", String(actions.webSearch()));
+  mark();
+  return mark;
+}
+
+// The model pill at the left end of the thin line, in a button that moves to the next model.
+function initModelButton(actions: WebActions, line: HTMLElement) {
+  const button = document.createElement("button");
+  button.id = "web-model-btn";
+  button.type = "button";
+  button.append(document.getElementById("model-pill")!);
+  // Keeps the focus (and the on-screen keyboard) as it is.
+  button.addEventListener("mousedown", (e) => e.preventDefault());
+  button.addEventListener("click", () => actions.cycleModel());
+  line.appendChild(button);
+  const mark = () => button.setAttribute("aria-label", `모델 바꾸기 (지금 ${actions.modelName()})`);
   mark();
   return mark;
 }
@@ -291,8 +332,9 @@ export function initWeb(actions: WebActions): WebBar {
   const picker = document.createElement("input");
   picker.id = "web-camera-input";
   picker.type = "file";
-  picker.accept = "image/*";
-  picker.setAttribute("capture", "environment");
+  // Without "capture", iOS offers the library, the camera and files; it converts HEIC to JPEG.
+  picker.accept = "image/jpeg,image/png,image/gif,image/webp";
+  picker.multiple = true;
   picker.hidden = true;
   picker.addEventListener("change", () => {
     const files = Array.from(picker.files ?? []);
@@ -302,12 +344,14 @@ export function initWeb(actions: WebActions): WebBar {
   });
   document.body.appendChild(picker);
 
+  // Its click handler is added by initCamera.
   const cameraButton = barButton(
     "web-camera-btn",
     lineIcon("web-icon", CAMERA_SHAPES),
-    "사진 찍기",
-    () => picker.click(),
+    "사진 넣기",
+    () => {},
   );
+  initCamera(cameraButton, actions, () => picker.click());
   // Its click handler is added by initPaste.
   const pasteButton = typeof navigator.clipboard?.read === "function"
     ? barButton("web-paste-btn", lineIcon("web-icon", CLIPBOARD_SHAPES), "붙여넣기", () => {})
@@ -329,7 +373,8 @@ export function initWeb(actions: WebActions): WebBar {
   line.className = "web-bar-line";
   const dots = document.createElement("div");
   dots.id = "web-dots";
-  line.append(byId("model-pill"), dots);
+  const markModel = initModelButton(actions, line);
+  line.append(dots);
   byId("bar").append(cameraButton, input);
   if (pasteButton) byId("bar").append(pasteButton);
   byId("bar").append(newButton, byId("mic-btn"), sendButton, line);
@@ -342,6 +387,7 @@ export function initWeb(actions: WebActions): WebBar {
       refreshPaste?.();
       voice.refresh();
       markWebSearch();
+      markModel();
     },
     abortListening: voice.abortListening,
   };

@@ -9,10 +9,11 @@ export interface SwipePages {
 }
 
 const LOCK_PX = 10;
-const HORIZONTAL_RATIO = 1.5;
-const DISTANCE_RATIO = 0.25;
+const DISTANCE_RATIO = 0.2;
 const FLICK_PX = 30;
-const FLICK_PX_PER_MS = 0.4;
+const FLICK_PX_PER_MS = 0.3;
+// The end of the gesture whose speed makes a flick.
+const FLICK_WINDOW_MS = 100;
 const EDGE_RESISTANCE = 0.3;
 const SLIDE_MS = 180;
 
@@ -55,6 +56,12 @@ export function initSwipe(pages: SwipePages): () => void {
     x: number;
     y: number;
     time: number;
+    // Recent positions, the first one at least FLICK_WINDOW_MS old when there is such.
+    track: { x: number; time: number }[];
+    // The vertical scroll position at the start.
+    scroller: Element | null;
+    scrollTop: number;
+    windowY: number;
     page: HTMLElement;
     horizontal: boolean;
     // Dropped: the page is no longer moved.
@@ -113,6 +120,25 @@ export function initSwipe(pages: SwipePages): () => void {
     return Array.from(list).find((t) => t.identifier === gesture?.id);
   }
 
+  // Adds a position and forgets those that are no longer needed.
+  function record(track: Gesture["track"], x: number, time: number) {
+    track.push({ x, time });
+    while (track.length > 1 && track[1].time <= time - FLICK_WINDOW_MS) track.shift();
+  }
+
+  // Pixels per millisecond over the last FLICK_WINDOW_MS. A resting finger sends no
+  // events: it was still where it was last reported.
+  function speed({ track, time: start }: Gesture, x: number, time: number) {
+    let from = track[0].x;
+    for (const p of track) if (p.time <= time - FLICK_WINDOW_MS) from = p.x;
+    const duration = Math.min(FLICK_WINDOW_MS, time - start);
+    return duration > 0 ? (x - from) / duration : 0;
+  }
+
+  function hasScrolled({ scroller, scrollTop, windowY }: Gesture) {
+    return (scroller?.scrollTop ?? 0) !== scrollTop || window.scrollY !== windowY;
+  }
+
   function onMove(event: Event) {
     const e = event as TouchEvent;
     const touch = findTouch(e.changedTouches);
@@ -123,10 +149,14 @@ export function initSwipe(pages: SwipePages): () => void {
     }
     const dx = touch.clientX - gesture.x;
     const dy = touch.clientY - gesture.y;
+    record(gesture.track, touch.clientX, e.timeStamp);
     if (!gesture.horizontal) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) < LOCK_PX) return;
       // Otherwise the rest of the gesture belongs to the vertical scroll.
-      if (Math.abs(dx) <= HORIZONTAL_RATIO * Math.abs(dy) || !e.cancelable || hasSelection()) {
+      // An event that cannot be cancelled matters only if the browser is scrolling; while
+      // it can be, a change of the position is the answer following itself.
+      const scrolling = !e.cancelable && hasScrolled(gesture);
+      if (Math.abs(dx) <= Math.abs(dy) || scrolling || hasSelection()) {
         gesture.dead = true;
         return;
       }
@@ -141,7 +171,8 @@ export function initSwipe(pages: SwipePages): () => void {
     const e = event as TouchEvent;
     const touch = findTouch(e.changedTouches);
     if (!gesture || !touch) return;
-    const { page, horizontal, dead, x, time } = gesture;
+    const ended = gesture;
+    const { page, horizontal, dead, x } = ended;
     detach();
     if (!horizontal) return;
     // No click on what is under the finger.
@@ -151,7 +182,9 @@ export function initSwipe(pages: SwipePages): () => void {
     const distance = Math.abs(dx);
     const step = dx < 0 ? 1 : -1;
     const far = distance > window.innerWidth * DISTANCE_RATIO;
-    const flick = distance > FLICK_PX && distance / (e.timeStamp - time) > FLICK_PX_PER_MS;
+    const flick =
+      distance > FLICK_PX &&
+      speed(ended, touch.clientX, e.timeStamp) * Math.sign(dx) > FLICK_PX_PER_MS;
     if ((far || flick) && pages.canMove(step)) {
       reset(page);
       // The keyboard closes with the page it belonged to.
@@ -174,6 +207,10 @@ export function initSwipe(pages: SwipePages): () => void {
     if (horizontal && !dead) slide(page, from);
   }
 
+  // There from the start: iOS Safari may treat listeners added during a touch as passive,
+  // and then the moves cannot be cancelled.
+  document.body.addEventListener("touchmove", () => {}, { passive: false });
+
   document.body.addEventListener(
     "touchstart",
     (e) => {
@@ -191,12 +228,17 @@ export function initSwipe(pages: SwipePages): () => void {
       if (hasSelection() || scrollsSideways(target)) return;
       settle();
       const touch = e.touches[0];
+      const scroller = target.closest(SCROLLERS);
       gesture = {
         id: touch.identifier,
         target,
         x: touch.clientX,
         y: touch.clientY,
         time: e.timeStamp,
+        track: [{ x: touch.clientX, time: e.timeStamp }],
+        scroller,
+        scrollTop: scroller?.scrollTop ?? 0,
+        windowY: window.scrollY,
         page: pages.element(),
         horizontal: false,
         dead: false,

@@ -173,7 +173,11 @@ const PREFIX_KEYS: Record<string, ModelKey> = {
   "ㅐ": "opus",
 };
 
+// Web only: the model chosen with the bar's model button; null follows the setting.
+let modelPick: ModelKey | null = null;
+
 function defaultModel(): ModelKey {
+  if (IS_WEB && modelPick) return modelPick;
   const m = settings.default_model;
   return m === "sonnet" || m === "opus" ? m : "haiku";
 }
@@ -231,6 +235,15 @@ function stepModel(dir: 1 | -1) {
 }
 
 const MODEL_NAMES: Record<ModelKey, string> = { haiku: "Haiku", sonnet: "Sonnet", opus: "Opus" };
+
+// Web only: the next model after the one shown, for the rest of the conversation.
+function cycleModel() {
+  const shown = parseModel(input.value, attachments.length > 0).model;
+  modelOverride = null;
+  modelPick = MODEL_ORDER[(MODEL_ORDER.indexOf(shown) + 1) % MODEL_ORDER.length];
+  updateModelPill();
+}
+
 const modelPill = document.getElementById("model-pill") as HTMLSpanElement;
 
 function updateModelPill() {
@@ -284,6 +297,7 @@ function focusQuery() {
 const panel = initSettingsPanel(
   (s) => {
     if (s.web_search !== settings.web_search) webOverride = null;
+    if (s.default_model !== settings.default_model) modelPick = null;
     settings = s;
     updateModelPill();
   },
@@ -549,9 +563,39 @@ function cancelPendingRender() {
   renderQueued = false;
 }
 
+// Web only: a table scrolls sideways by itself, not with the page.
+function scrollingTable(table: Element) {
+  const scroll = document.createElement("div");
+  scroll.className = "table-scroll";
+  table.replaceWith(scroll);
+  scroll.appendChild(table);
+  return scroll;
+}
+
+// What is copied: the element without the web's table wrappers.
+function withoutTableWraps(el: HTMLElement): HTMLElement {
+  if (el.classList.contains("table-wrap")) return el.querySelector("table")!;
+  const clone = el.cloneNode(true) as HTMLElement;
+  clone.querySelectorAll(".table-wrap, .table-scroll").forEach((wrap) => {
+    const table = wrap.querySelector("table");
+    if (table) wrap.replaceWith(table);
+  });
+  return clone;
+}
+
 function addCopyButtons(answer: HTMLDivElement) {
   Array.from(answer.children).forEach((child) => {
     if (!(child instanceof HTMLElement)) return;
+    if (IS_WEB && child.tagName === "TABLE") {
+      // The button stays outside the part that scrolls.
+      const wrap = document.createElement("div");
+      wrap.className = "table-wrap";
+      child.classList.add("has-copy");
+      child.replaceWith(wrap);
+      wrap.appendChild(child);
+      scrollingTable(child);
+      child = wrap;
+    }
     if (child.tagName === "HR") return;
     if (child.classList.contains("code-block")) return;
     child.classList.add("has-copy");
@@ -560,6 +604,12 @@ function addCopyButtons(answer: HTMLDivElement) {
     btn.textContent = "복사";
     child.appendChild(btn);
   });
+  // Tables inside quotes and lists.
+  if (IS_WEB) {
+    answer.querySelectorAll("table").forEach((table) => {
+      if (!table.parentElement!.classList.contains("table-scroll")) scrollingTable(table);
+    });
+  }
   const actions = document.createElement("div");
   actions.className = "answer-actions";
   const all = document.createElement("button");
@@ -913,6 +963,12 @@ function showResumed({ conversation, seen, running }: ResumeReply) {
   // A new tab keeps web search as the conversation had it.
   const last = running ?? conversation?.messages[conversation.messages.length - 1];
   if (webOverride === null && last) setWebOverride(last.web);
+  // The model as well.
+  const lastModel = MODEL_ORDER.find((m) => m === last?.model);
+  if (modelPick === null && lastModel) {
+    modelPick = lastModel;
+    updateModelPill();
+  }
   if (running) {
     const { question, images, model, web } = running;
     pendingSave = {
@@ -1236,7 +1292,7 @@ async function onResultsClick(e: MouseEvent) {
         answer = answer.previousElementSibling as HTMLElement | null;
       }
       if (!answer) return;
-      await copyAnswer(answer);
+      await copyAnswer(IS_WEB ? withoutTableWraps(answer) : answer);
       flashCopied(btn, "전체 복사");
     } else if (btn.dataset.copy === "code") {
       const block = btn.closest(".code-block") as HTMLElement | null;
@@ -1246,7 +1302,7 @@ async function onResultsClick(e: MouseEvent) {
     } else if (btn.classList.contains("block-copy")) {
       const block = btn.parentElement as HTMLElement | null;
       if (!block) return;
-      await copyBlock(block);
+      await copyBlock(IS_WEB ? withoutTableWraps(block) : block);
       flashCopied(btn);
     }
   } catch (_) {
@@ -1286,6 +1342,7 @@ async function resetAll() {
   showStatus(null);
   cancelPendingRender();
   convEpoch++;
+  modelPick = null;
   setWebOverride(null);
   conversationId = null;
   pendingSave = null;
@@ -1631,6 +1688,8 @@ if (IS_WEB) {
     },
     webSearch: webSearchOn,
     toggleWebSearch: () => setWebOverride(!webSearchOn()),
+    modelName: () => MODEL_NAMES[parseModel(input.value, attachments.length > 0).model],
+    cycleModel,
     hasAttachments: () => attachments.length > 0,
     hasMicDevice: () => micDevicePresent,
     addFiles,

@@ -803,6 +803,34 @@ html.web body {
     env(safe-area-inset-left);
 }
 
+/* A sideways drag on a page is a swipe; code and tables inside keep their own scrolling. */
+html.web #results,
+html.web #history,
+html.web #history-list,
+html.web #history-view,
+html.web #history-view-body,
+html.web #settings {
+  touch-action: pan-y pinch-zoom;
+}
+
+/* A table scrolling by itself, its copy button above it and outside the scrolling part. */
+html.web .table-wrap {
+  width: fit-content;
+  max-width: 100%;
+}
+
+html.web .table-scroll {
+  overflow-x: auto;
+}
+
+/* The bottom edge at the top of the table, below the table's 28px margin. */
+html.web .table-wrap > .block-copy {
+  top: auto;
+  bottom: calc(100% - 28px);
+  right: 0;
+  white-space: nowrap;
+}
+
 html.web #api-key,
 html.web #api-key-save,
 html.web #api-key-delete,
@@ -838,10 +866,37 @@ html.web #query:placeholder-shown {
   text-overflow: ellipsis;
 }
 
-html.web #model-pill {
+/* The button around the model pill; it stops short of the page dots. */
+html.web #web-model-btn {
+  position: relative;
   flex: 0 1 auto;
+  display: inline-flex;
+  align-items: center;
+  min-width: 56px;
+  max-width: calc(50% - 60px);
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: none;
+  cursor: pointer;
+}
+
+/* Hit area: 36px high, at least 56px wide. */
+html.web #web-model-btn::after {
+  content: "";
+  position: absolute;
+  top: 50%;
+  left: 0;
+  width: 100%;
+  height: 36px;
+  transform: translateY(-50%);
+}
+
+html.web #model-pill {
   min-width: 0;
-  max-width: calc(50% - 48px);
   overflow: hidden;
   text-overflow: ellipsis;
 }
@@ -1025,6 +1080,87 @@ html.web .history-title {
   html.web .history-item-delete {
     display: block;
   }
+}
+
+/* The photo button's menu (placed by src/web/camera.ts) and the camera overlay. */
+html.web #web-camera-menu {
+  position: fixed;
+  z-index: 20;
+  display: flex;
+  flex-direction: column;
+  padding: 4px;
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+  box-shadow: 0 4px 16px rgba(0, 0, 0, 0.2);
+}
+
+html.web #web-camera-menu[hidden] {
+  display: none;
+}
+
+html.web #web-camera-menu button {
+  padding: 0 12px;
+  font: inherit;
+  font-size: 14px;
+  text-align: left;
+  white-space: nowrap;
+  color: inherit;
+  background: transparent;
+  border: none;
+  border-radius: 6px;
+  cursor: pointer;
+}
+
+html.web #web-camera-menu button:hover,
+html.web #web-camera-menu button:focus-visible {
+  background: var(--q-bg);
+}
+
+html.web #web-camera-overlay {
+  width: min(720px, 100vw - 24px);
+  max-height: calc(100dvh - 24px);
+  padding: 12px;
+  color: var(--fg);
+  background: var(--bg);
+  border: 1px solid var(--border);
+  border-radius: 12px;
+}
+
+html.web #web-camera-overlay::backdrop {
+  background: rgba(0, 0, 0, 0.6);
+}
+
+html.web #web-camera-overlay video {
+  display: block;
+  width: 100%;
+  aspect-ratio: 16 / 9;
+  max-height: calc(100dvh - 110px);
+  object-fit: contain;
+  background: #000;
+  border-radius: 6px;
+}
+
+html.web .web-camera-actions {
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+  margin-top: 10px;
+}
+
+html.web .web-camera-actions button {
+  padding: 0 24px;
+  font: inherit;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--border);
+  border-radius: 8px;
+  cursor: pointer;
+}
+
+html.web .web-camera-actions button:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 html.web #mic-btn.listening {
