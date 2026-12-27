@@ -838,7 +838,7 @@ html.web .web-hidden {
   display: none;
 }
 
-/* Camera, input, new, mic/send; then a thin line with the model and the page dots. */
+/* Camera, input, paste, new, mic, send; then a thin line with the model and the page dots. */
 html.web #bar {
   flex-wrap: wrap;
   align-items: flex-end;
@@ -925,9 +925,13 @@ html.web #web-send-btn {
   justify-content: center;
 }
 
-html.web #web-paste-btn[hidden],
-html.web #web-send-btn[hidden] {
+html.web #web-paste-btn[hidden] {
   display: none;
+}
+
+html.web #web-send-btn:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 html.web #web-camera-btn,

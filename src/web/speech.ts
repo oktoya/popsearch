@@ -1,7 +1,7 @@
 // Web only: a small wrapper around the browser's speech recognition.
 
 interface RecognitionResultEvent {
-  results: ArrayLike<ArrayLike<{ transcript: string }>>;
+  results: ArrayLike<ArrayLike<{ transcript: string }> & { isFinal: boolean }>;
 }
 
 interface Recognition {
@@ -61,10 +61,24 @@ function recognitionConstructor(): RecognitionConstructor | undefined {
   return w.SpeechRecognition ?? w.webkitSpeechRecognition;
 }
 
+// A session ends by itself after this long without new text.
+const SILENCE_MS = 8000;
+// How long a stopped recognition may take to report its end (Safari may never do).
+const STOP_TIMEOUT_MS = 1500;
+
+// What one tap on the mic starts: one recognition that goes on through pauses.
+interface Session {
+  callbacks: SpeechCallbacks;
+  // Null while the microphone is still opening.
+  recognition: Recognition | null;
+  text: string;
+  stopping: boolean;
+  silenceTimer: number;
+  stopTimer: number;
+}
+
 // The one live session; events of any other session are ignored.
-let current: Recognition | null = null;
-// The session that is still waiting for its microphone.
-let pending: { onEnd: () => void } | null = null;
+let session: Session | null = null;
 // The microphone held open until recognition has its own sound.
 let microphone: MediaStream | null = null;
 
@@ -81,46 +95,94 @@ export function speechSupported(): boolean {
   return recognitionConstructor() !== undefined;
 }
 
+// All results in order, with a space after a finished phrase where there is none.
+function transcript(results: RecognitionResultEvent["results"]): string {
+  let text = "";
+  let afterFinal = false;
+  for (const result of Array.from(results)) {
+    const next = result[0].transcript;
+    if (next === "") continue;
+    const space = afterFinal && !/\s$/.test(text) && !/^\s/.test(next);
+    text += space ? " " + next : next;
+    afterFinal = result.isFinal;
+  }
+  return text;
+}
+
+// Forgets the session without any callback; returns its running recognition.
+function discard(): Recognition | null {
+  const ended = session;
+  session = null;
+  releaseMicrophone();
+  if (!ended) return null;
+  clearTimeout(ended.silenceTimer);
+  clearTimeout(ended.stopTimer);
+  return ended.recognition;
+}
+
+function endSession() {
+  const callbacks = session?.callbacks;
+  discard();
+  callbacks?.onEnd();
+}
+
+function restartSilenceTimer(s: Session) {
+  if (s.stopping) return;
+  clearTimeout(s.silenceTimer);
+  s.silenceTimer = window.setTimeout(() => {
+    if (session === s) stopSpeech();
+  }, SILENCE_MS);
+}
+
 // Must be called synchronously from a tap. False if recognition did not start.
 export function startSpeech(callbacks: SpeechCallbacks): boolean {
   const Constructor = recognitionConstructor();
   if (!Constructor) return false;
   abortSpeech();
+  const s: Session = {
+    callbacks,
+    recognition: null,
+    text: "",
+    stopping: false,
+    silenceTimer: 0,
+    stopTimer: 0,
+  };
+  session = s;
   try {
     const recognition = new Constructor();
     const language = navigator.language;
-    recognition.continuous = false;
+    recognition.continuous = true;
     recognition.interimResults = true;
     recognition.lang = !language || language.startsWith("ko") ? "ko-KR" : language;
     recognition.onaudiostart = () => {
-      if (current !== recognition) return;
+      if (session !== s) return;
       releaseMicrophone();
+      if (!s.silenceTimer) restartSilenceTimer(s);
       callbacks.onReady();
     };
     recognition.onresult = (e) => {
-      if (current !== recognition) return;
-      callbacks.onText(Array.from(e.results, (r) => r[0].transcript).join(""));
+      if (session !== s) return;
+      const text = transcript(e.results);
+      // Also starts the count for a browser that never reports the start of the sound.
+      if (text !== s.text) restartSilenceTimer(s);
+      s.text = text;
+      callbacks.onText(text);
     };
     recognition.onerror = (e) => {
-      if (current !== recognition) return;
-      current = null;
-      releaseMicrophone();
+      if (session !== s) return;
+      discard();
       callbacks.onError(e.error);
     };
     recognition.onend = () => {
-      if (current !== recognition) return;
-      current = null;
-      releaseMicrophone();
-      callbacks.onEnd();
+      if (session === s) endSession();
     };
     const begin = () => {
       try {
-        current = recognition;
+        s.recognition = recognition;
         recognition.start();
         return true;
       } catch {
-        current = null;
-        releaseMicrophone();
+        discard();
         return false;
       }
     };
@@ -129,9 +191,7 @@ export function startSpeech(callbacks: SpeechCallbacks): boolean {
     // iOS 27 leaves its capture unit marked as running after a recognition although it was
     // stopped, and the next recognition hears silence (WebKit bug 326069); opening the
     // microphone with other settings makes WebKit rebuild the unit.
-    const request = { onEnd: callbacks.onEnd };
-    pending = request;
-    // start() returned true already, so a later failure to start is reported as an end.
+    // True was returned already, so a later failure to start is reported as an end.
     const beginLater = () => {
       if (!begin()) callbacks.onEnd();
     };
@@ -140,44 +200,47 @@ export function startSpeech(callbacks: SpeechCallbacks): boolean {
       .then(
         (stream) => {
           // Stopped or aborted meanwhile.
-          if (pending !== request) return stopTracks(stream);
-          pending = null;
+          if (session !== s) return stopTracks(stream);
           microphone = stream;
           beginLater();
         },
         (error: DOMException) => {
-          if (pending !== request) return;
-          pending = null;
-          if (error.name === "NotAllowedError") callbacks.onError("not-allowed");
-          else if (error.name === "NotFoundError") callbacks.onError("audio-capture");
-          else beginLater();
+          if (session !== s) return;
+          if (error.name === "NotAllowedError") {
+            discard();
+            callbacks.onError("not-allowed");
+          } else if (error.name === "NotFoundError") {
+            discard();
+            callbacks.onError("audio-capture");
+          } else beginLater();
         },
       );
     return true;
   } catch {
-    current = null;
-    pending = null;
+    discard();
     return false;
   }
 }
 
 // Stops listening; a last result may still arrive before onEnd.
 export function stopSpeech() {
-  const request = pending;
-  if (request) {
-    pending = null;
-    request.onEnd();
-    return;
-  }
+  const s = session;
+  if (!s) return;
+  // Still waiting for the microphone: nothing to wait for.
+  if (!s.recognition) return endSession();
+  s.stopping = true;
+  clearTimeout(s.silenceTimer);
   releaseMicrophone();
-  current?.stop();
+  s.recognition.stop();
+  // Without an end event the recognition is dropped; the text so far stays.
+  s.stopTimer ||= window.setTimeout(() => {
+    if (session !== s) return;
+    discard()?.abort();
+    s.callbacks.onEnd();
+  }, STOP_TIMEOUT_MS);
 }
 
 // Ends the session at once: none of its callbacks run afterwards.
 export function abortSpeech() {
-  pending = null;
-  releaseMicrophone();
-  const recognition = current;
-  current = null;
-  recognition?.abort();
+  discard()?.abort();
 }

@@ -49,9 +49,6 @@ const SPEECH_ERRORS: Record<string, string> = {
   "audio-capture": "마이크를 사용할 수 없습니다.",
 };
 
-// How long a stopped session may take to report its end.
-const STOP_TIMEOUT_MS = 1500;
-
 type Shape = [tag: string, attributes: Record<string, string>];
 
 const SEND_SHAPES: Shape[] = [
@@ -145,7 +142,7 @@ function barButton(id: string, content: string | Node, title: string, onClick: (
   return button;
 }
 
-// The last slot of the first bar row holds either the mic or the send button.
+// The mic and the send button at the right end of the first bar row.
 function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebBar {
   const input = document.getElementById("query") as HTMLTextAreaElement;
   const micButton = document.getElementById("mic-btn") as HTMLButtonElement;
@@ -153,19 +150,15 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
   let listening = false;
   // Whether the listening session hears already.
   let ready = false;
-  // Set while a stopped session has not ended yet (Safari may never report it).
-  let stopTimer = 0;
 
   function refresh() {
     const hasContent = input.value.trim() !== "" || actions.hasAttachments();
-    const showMic = listening || (supported && actions.hasMicDevice() && !hasContent);
-    micButton.hidden = !showMic;
-    sendButton.hidden = showMic;
+    micButton.hidden = !(listening || (supported && actions.hasMicDevice()));
+    // Disabled, not hidden: nothing appears under a finger about to tap the mic.
+    sendButton.disabled = !hasContent;
   }
 
   function setListening(on: boolean) {
-    clearTimeout(stopTimer);
-    stopTimer = 0;
     listening = on;
     ready = false;
     markButton();
@@ -181,7 +174,6 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
     micButton.classList.toggle("listening", listening && ready);
   }
 
-  // Leaves a pending stop timer alone.
   function markReady() {
     if (!listening || ready) return;
     ready = true;
@@ -219,12 +211,8 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
   // Keeps the focus (and the on-screen keyboard) as it is.
   micButton.addEventListener("mousedown", (e) => e.preventDefault());
   micButton.addEventListener("click", () => {
-    if (listening) {
-      stopSpeech();
-      // Without an end event the session is dropped; the text so far stays.
-      // (A session still waiting for the microphone has ended already.)
-      if (listening) stopTimer ||= window.setTimeout(abortListening, STOP_TIMEOUT_MS);
-    } else if (!input.disabled) startListening();
+    if (listening) stopSpeech();
+    else if (!input.disabled) startListening();
   });
 
   // Fired by the user's typing only: what they typed stays.
