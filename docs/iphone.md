@@ -92,14 +92,14 @@ cd /volume1/docker/popsearch-src
 sudo docker build -t ghcr.io/oktoya/popsearch:local .
 ```
 
-그다음 `popsearch` 폴더의 `.env`에 `POPSEARCH_TAG=local`을 넣고(4-2) 적용합니다.
+그다음 `popsearch` 폴더의 `.env`에 `POPSEARCH_TAG=local`과 `POPSEARCH_PULL_POLICY=never`를 넣고(4-2) 적용합니다.
 
 ```bash
 cd /volume1/docker/popsearch
 sudo docker compose up -d
 ```
 
-`local`로 고정한 동안에는 GHCR에 `local` 태그가 없어 업데이트 버튼이 실패합니다. `POPSEARCH_TAG`를 비우면 `latest`로 돌아옵니다.
+`POPSEARCH_PULL_POLICY=never`가 없으면 GHCR에 `local` 태그가 없어 실행이 실패합니다. `local`로 고정한 동안에는 업데이트 버튼이 GHCR에서 새 이미지를 받지 않습니다. `POPSEARCH_TAG`와 `POPSEARCH_PULL_POLICY`를 비우면 `latest`로 돌아옵니다.
 
 NAS가 로그인 없이 이미지를 받으려면 GHCR 패키지가 공개(Public)여야 합니다. 처음 한 번 패키지 페이지(GitHub 프로필 > **Packages** > `popsearch` > **Package settings**)에서 visibility를 **Public**으로 바꿉니다. 비공개로 두려면 `read:packages` 권한 토큰으로 `sudo docker login ghcr.io`를 합니다.
 
@@ -154,7 +154,7 @@ cp compose.yaml docker-compose.yml
 
 SSH에서 이미 실행한 설치라면 먼저 `sudo docker compose down`으로 내린 다음 프로젝트를 만듭니다. `-v`는 절대 붙이지 마세요. 기록은 볼륨 `popsearch_popsearch-data`에 남습니다.
 
-그 뒤에는 프로젝트 화면에서 시작·중지하고 로그를 봅니다. 업데이트 버튼은 그대로 동작합니다. 프로젝트의 빌드 버튼은 이제 NAS에서 빌드하지 않고 이미지를 내려받기만 합니다.
+그 뒤에는 프로젝트 화면에서 시작·중지하고 로그를 봅니다. 업데이트 버튼은 그대로 동작합니다. 프로젝트의 빌드 버튼은 이제 NAS에서 빌드하지 않고 이미지를 내려받기만 합니다. `compose.yaml`의 `pull_policy` 덕분에 프로젝트의 빌드·시작 버튼은 GHCR의 최신 이미지를 확인해 받습니다.
 
 ## 5. 아이폰
 

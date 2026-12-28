@@ -893,6 +893,11 @@ html.web #settings {
   touch-action: pan-y pinch-zoom;
 }
 
+/* Rapid taps must each be a click, not a double-tap zoom. */
+html.web button {
+  touch-action: manipulation;
+}
+
 /* A table scrolling by itself, its copy button above it and outside the scrolling part. */
 html.web .table-wrap {
   width: fit-content;
