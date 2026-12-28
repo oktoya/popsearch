@@ -125,8 +125,10 @@ let settings: Settings = {
   capture_selection: true,
   default_model: "haiku",
 };
-// Web only: the web search toggle of the bar; null follows the setting.
+// Web search state of the conversation (its last question's); null follows the setting.
 let webOverride: boolean | null = null;
+// webOverride of the conversation in progress while a history conversation is viewed.
+let savedWeb: { value: boolean | null } | null = null;
 
 function webSearchOn() {
   return webOverride ?? settings.web_search;
@@ -134,7 +136,8 @@ function webSearchOn() {
 
 function setWebOverride(value: boolean | null) {
   webOverride = value;
-  webBar?.refresh();
+  // Also refreshes the web bar.
+  updateModelPill();
 }
 
 let conversationId: number | null = null;
@@ -250,6 +253,13 @@ function updateModelPill() {
   const parsed = parseModel(input.value, attachments.length > 0);
   modelPill.textContent = MODEL_NAMES[parsed.model] + (parsed.prefixed ? " (이번만)" : "");
   modelPill.classList.toggle("once", parsed.prefixed);
+  if (!IS_WEB) {
+    const web = webSearchOn();
+    const key = IS_MAC ? "Cmd+Enter" : "Alt+Enter";
+    if (web) modelPill.textContent += " · 🌐";
+    modelPill.classList.toggle("web", web);
+    modelPill.title = web ? `웹 검색 켬 (${key}로 끄고 보내기)` : `${key}로 웹 검색 켜고 보내기`;
+  }
   // Runs after every change of the input or the attachments.
   if (IS_WEB) webBar?.refresh();
 }
@@ -511,9 +521,19 @@ const historyPanel = initHistoryPanel({
   onClose: () => focusQuery(),
   onViewChange: (conv) => {
     if (!conv) {
+      // Left without continuing: back to the conversation in progress.
+      if (savedWeb) {
+        const { value } = savedWeb;
+        savedWeb = null;
+        setWebOverride(value);
+      }
       input.placeholder = DEFAULT_PLACEHOLDER;
       return;
     }
+    // Set here, not in continueFrom: the web bar toggle may change it while viewing.
+    savedWeb ??= { value: webOverride };
+    const last = conv.messages[conv.messages.length - 1];
+    if (last) setWebOverride(last.web);
     const t = conv.title.length > 30 ? conv.title.slice(0, 30) + "…" : conv.title;
     input.placeholder = `「${t}」에 이어서 질문`;
     input.focus();
@@ -837,9 +857,13 @@ function enableInput(focus: boolean) {
   if (focus) input.focus();
 }
 
-function send(text: string, model: ModelKey, forceWeb = false) {
+function send(text: string, model: ModelKey, toggleWeb = false) {
   if (IS_WEB) webBar?.abortListening();
-  const web = IS_WEB ? forceWeb || webSearchOn() : settings.web_search || forceWeb;
+  const web = toggleWeb ? !webSearchOn() : webSearchOn();
+  // The conversation follows this question from now on.
+  setWebOverride(web);
+  // A sent question decides the state: nothing to restore.
+  savedWeb = null;
   const atts = attachments;
   clearAttachments();
   // The web bar stays usable on the settings page; the answer is on the chat page.
@@ -960,9 +984,13 @@ function showResumed({ conversation, seen, running }: ResumeReply) {
     conversationId = conversation.id;
   }
   seenCounts = { ...seen };
-  // A new tab keeps web search as the conversation had it.
+  // Web search follows the conversation's last question.
   const last = running ?? conversation?.messages[conversation.messages.length - 1];
-  if (webOverride === null && last) setWebOverride(last.web);
+  if (last) {
+    // While a history conversation is viewed, this belongs to the one in progress.
+    if (savedWeb) savedWeb.value = last.web;
+    else setWebOverride(last.web);
+  }
   // The model as well.
   const lastModel = MODEL_ORDER.find((m) => m === last?.model);
   if (modelPick === null && lastModel) {
@@ -1343,6 +1371,7 @@ async function resetAll() {
   cancelPendingRender();
   convEpoch++;
   modelPick = null;
+  savedWeb = null;
   setWebOverride(null);
   conversationId = null;
   pendingSave = null;
@@ -1403,7 +1432,7 @@ function clearPendingWebSend() {
   }
 }
 
-function submitQuery(forceWeb: boolean) {
+function submitQuery(toggleWeb: boolean) {
   clearPendingWebSend();
   const parsed = parseModel(input.value, attachments.length > 0);
   const text = parsed.text;
@@ -1413,24 +1442,26 @@ function submitQuery(forceWeb: boolean) {
     // The conversation it continues is not on the screen yet.
     resuming.then(() => {
       // A resumed answer in progress: the text stays in the input.
-      if (!input.disabled) submitQuery(forceWeb);
+      if (!input.disabled) submitQuery(toggleWeb);
     });
     return;
   }
   if (historyPanel.isViewing()) {
     const conv = historyPanel.viewing();
     if (!conv) return;
+    // Continuing it keeps its web search state: nothing to restore.
+    savedWeb = null;
     historyPanel.close(true);
     const keepAttachments = attachments;
     input.disabled = true;
     continueFrom(conv).then(() => {
       attachments = keepAttachments;
       renderChips();
-      send(text, parsed.model, forceWeb);
+      send(text, parsed.model, toggleWeb);
     });
     return;
   }
-  send(text, parsed.model, forceWeb);
+  send(text, parsed.model, toggleWeb);
 }
 
 input.addEventListener("compositionstart", () => {
@@ -1461,9 +1492,9 @@ input.addEventListener("keydown", (e) => {
       return;
     }
   }
-  const forceWeb = e.altKey || (IS_MAC && e.metaKey);
+  const toggleWeb = e.altKey || (IS_MAC && e.metaKey);
   if (e.isComposing || e.keyCode === 229) {
-    if (e.shiftKey || !forceWeb) return;
+    if (e.shiftKey || !toggleWeb) return;
     e.preventDefault();
     clearPendingWebSend();
     if (!IS_MAC) {
@@ -1492,7 +1523,7 @@ input.addEventListener("keydown", (e) => {
   // 웹의 터치 기기에서는 키보드 엔터가 줄바꿈이고, 보내기는 화면의 버튼으로 한다.
   if (IS_WEB && !e.ctrlKey && !e.altKey && !e.metaKey && matchMedia("(pointer: coarse)").matches) return;
   e.preventDefault();
-  submitQuery(forceWeb);
+  submitQuery(toggleWeb);
 });
 
 // --- Voice input (OS dictation). The engine is only touched in startDictationEngine. ---
@@ -1684,7 +1715,7 @@ if (IS_WEB) {
     send: (text, model, web) => {
       // A link that asks for web search turns it on for its conversation.
       if (web) setWebOverride(true);
-      send(text, model ?? defaultModel(), web);
+      send(text, model ?? defaultModel(), false);
     },
     webSearch: webSearchOn,
     toggleWebSearch: () => setWebOverride(!webSearchOn()),

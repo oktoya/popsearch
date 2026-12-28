@@ -613,6 +613,12 @@ table.has-copy > .block-copy {
   border-color: #4a8cf0;
 }
 
+#model-pill.web {
+  opacity: 1;
+  color: #4a8cf0;
+  border-color: #4a8cf0;
+}
+
 #history,
 #history-view {
   flex: 1;
