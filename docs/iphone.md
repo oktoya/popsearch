@@ -104,7 +104,7 @@ vi .env
 sudo docker compose pull
 sudo docker compose up -d
 sudo docker compose ps
-sudo docker compose logs --tail=50 popsearch cloudflared
+sudo docker compose logs --tail=50 popsearch cloudflared updater
 ```
 
 - 이미지는 GitHub Actions가 빌드해 두므로 내려받기만 합니다. 소스를 복사한 경우에는 `sudo docker compose up -d --build`로 NAS에서 직접 빌드할 수 있습니다.
@@ -114,6 +114,27 @@ sudo docker compose logs --tail=50 popsearch cloudflared
 ```bash
 sudo docker compose exec popsearch claude -p "안녕" --model haiku
 ```
+
+### 4-4. Container Manager 프로젝트로 관리 (선택)
+
+DSM의 **Container Manager > 프로젝트 > 생성**에서 만듭니다.
+
+- 프로젝트 이름: `popsearch` (반드시 이 이름이어야 같은 볼륨을 씁니다)
+- 경로: `/volume1/docker/popsearch`
+- 원본: 기존 compose 파일 사용
+
+화면이 `docker-compose.yml`만 받으면 먼저 파일을 복사합니다.
+
+```bash
+cd /volume1/docker/popsearch
+cp compose.yaml docker-compose.yml
+```
+
+업데이트 도우미는 두 파일 이름을 모두 처리합니다. 두 파일이 다 있으면 화면이 한쪽을 골라 쓸 수 있으므로 내용을 똑같이 유지하세요. 업데이트하려고 `compose.yaml`을 다시 내려받았다면 `docker-compose.yml`에도 덮어씁니다.
+
+SSH에서 이미 실행한 설치라면 먼저 `sudo docker compose down`으로 내린 다음 프로젝트를 만듭니다. `-v`는 절대 붙이지 마세요. 기록은 볼륨 `popsearch_popsearch-data`에 남습니다.
+
+그 뒤에는 프로젝트 화면에서 시작·중지하고 로그를 봅니다. 업데이트 버튼은 그대로 동작합니다.
 
 ## 5. 아이폰
 
@@ -211,7 +232,17 @@ PC 브라우저(맥북 등)에서 카메라가 있으면 사진 버튼이 **카�
 
 ## 6. 업데이트
 
-NAS에서 실행합니다. `.env`와 기록은 그대로 남습니다.
+웹 화면의 설정(왼쪽으로 두 번 밀기) 맨 아래 **서버 업데이트**에서 **업데이트** 버튼을 누릅니다. NAS가 새 이미지를 받아 `popsearch` 컨테이너만 새로 띄우고, 화면이 저절로 새로고침됩니다. 새 이미지가 없으면 "이미 최신입니다"가 보입니다. `.env`와 기록은 그대로 남습니다.
+
+업데이트 버튼이 없던 때에 설치했다면 NAS에서 한 번만 `compose.yaml`을 다시 내려받고(4-1의 명령) 적용합니다.
+
+```bash
+cd /volume1/docker/popsearch
+curl -fsSLO https://raw.githubusercontent.com/oktoya/popsearch/main/compose.yaml
+sudo docker compose up -d
+```
+
+버튼을 쓸 수 없을 때는 NAS에서 직접 실행합니다.
 
 ```bash
 cd /volume1/docker/popsearch
@@ -229,6 +260,7 @@ sudo docker compose up -d
 
 | 증상 | 원인과 해결 |
 |---|---|
+| 업데이트 버튼이 눌리지 않거나 "업데이트 도우미(updater)가 없습니다"가 나옴 | `compose.yaml`이 옛것입니다. 4-1의 명령으로 다시 내려받고 `sudo docker compose up -d`를 실행합니다(`docker-compose.yml`을 쓴다면 거기에도 덮어씁니다). `sudo docker compose logs updater`를 확인합니다. |
 | 동작 버튼으로 열었더니 로그인 화면이 나옴 | Access 로그인이 만료됐습니다. 페이지를 한 번 열어 다시 로그인하세요. 이때 링크에 질문을 담아 열었다면 그 질문은 사라지므로 다시 질문합니다. |
 | 말해도 글자가 나오지 않음 | 마이크 버튼을 눌러 멈추고 다시 시도합니다. 그래도 안 되면 키보드의 마이크 키를 씁니다. 계속 그러면 Safari를 완전히 종료한 뒤 다시 엽니다. |
 | CLI 답변이 401 또는 로그인 오류 | 토큰이 틀렸거나 만료됐습니다. 맥에서 `claude setup-token`을 다시 실행해 `.env`의 `CLAUDE_CODE_OAUTH_TOKEN`을 바꾸고 `sudo docker compose up -d`를 실행합니다. |

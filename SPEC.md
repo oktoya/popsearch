@@ -74,6 +74,16 @@ Dockerfile, compose.yaml, .env.example  NAS 배포
 - 단축어는 `https://<주소>/`를 연다(동작 버튼을 누를 때마다 새 탭). 페이지는 하던 대화를 이어서 보여 준다(아래 "이어 보기").
 - `https://<주소>/#q=<인코딩된 질문>[&web=1][&m=h|s|o]` 링크도 된다. 조각(fragment)이라 질문이 Cloudflare·서버 로그에 남지 않고, 읽자마자 주소에서 지운 뒤 새 대화로 보낸다(이때는 이어 보기를 하지 않는다).
 
+### 업데이트 버튼
+- 설정 화면 맨 아래 "서버 업데이트" 줄(`src/web/update.ts`, 웹에만 있음)은 버전(`팝써치 <버전> · <커밋 7자> · <빌드 날짜>`), [업데이트] 버튼, 상태 줄을 보여 준다. 버튼은 `popsearch` 컨테이너를 새 이미지로 다시 띄운다. 실행 중인 커밋이 바뀌면 페이지를 새로고침한다.
+- `compose.yaml`의 `updater` 사이드카(`docker:27-cli`)가 일을 한다. 프로젝트 이름은 `popsearch`로 고정하고, `/project`에 `compose.yaml`이 없으면 `docker-compose.yml`을 쓴다(Container Manager 프로젝트).
+- 서버와 updater는 공유 볼륨 `/update`의 파일로만 대화한다.
+  - `request`: 서버가 쓴다(`request.tmp` 뒤 이름 바꾸기, 내용은 요청 시각). updater는 3초마다 보고, 있으면 지우고 실행한다.
+  - `status`: updater가 쓴다. 한 줄 `상태<TAB>유닉스초<TAB>메시지`. 상태는 `pulling` → `uptodate` | `restarting` → `done`, 실패는 `error`. 파일이 없거나 깨졌으면 `idle`.
+- 명령: `web_update_status`(`{enabled, version, revision, built, state, at, message}`), `web_update_start`(인자 없음; updater가 없거나 이미 요청·진행 중이면 오류. 10분이 지난 `pulling`/`restarting`은 진행 중으로 보지 않는다).
+- 환경 변수: `POPSEARCH_UPDATE_DIR`(없으면 기능 끔), `POPSEARCH_REVISION`(기본 `dev`)·`POPSEARCH_BUILT`(이미지를 만들 때 Actions가 넣는 커밋과 빌드 시각).
+- 보안: 웹 서버에는 Docker 소켓이 없고 요청 파일만 쓴다. 소켓을 받는 updater에는 네트워크가 없다(`network_mode: none`, 이미지는 Docker 데몬이 받는다). 요청에는 인자가 없어, 버튼으로 할 수 있는 일은 정해진 이미지를 받고 `popsearch`만 다시 만드는 것뿐이다.
+
 ### 화면
 - 입력 막대는 한 줄과 그 아래 얇은 줄(28px)이다(데스크톱 막대는 그대로). 첫 줄: 카메라, 입력창(남은 폭 전체, 최대 6줄), 붙여넣기(입력창에 글이 없을 때), 새 대화, 마이크, 보내기(항상 오른쪽 끝). 얇은 줄: 왼쪽에 모델 버튼(모델 표시를 감싼 것), 가운데에 페이지 점 3개(대화·기록·설정, 실제 버튼, 현재 것은 채움, `aria-current`), 오른쪽 끝에 웹 검색 토글. 기록·설정 아이콘 버튼은 숨긴다. 입력 막대는 모든 페이지에서 보인다. 첫 줄 버튼은 입력창이 늘어나도 아래쪽에 붙는다. 320px 폭에서도 가로로 넘치지 않는다.
 - 마이크와 보내기는 서로 다른 고정 버튼이다. 마이크는 음성 인식을 지원하고 마이크 장치가 있으면 입력·첨부·대화 상태와 상관없이 보인다. 보내기는 항상 보이며 글도 첨부도 없으면 비활성(흐리게)이다. 그래서 글이나 첨부가 생기고 없어져도 입력창 오른쪽의 버튼은 움직이지 않는다.

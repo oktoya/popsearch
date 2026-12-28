@@ -122,6 +122,7 @@ mod tests {
             http: reqwest::Client::new(),
             upstream,
             static_dir: dir,
+            update_dir: None,
             shutdown: tokio::sync::watch::channel(false).1,
             boot: String::new(),
         })

@@ -21,6 +21,7 @@ mod records;
 mod service;
 mod settings;
 mod statics;
+mod update;
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -47,6 +48,8 @@ pub struct App {
     /// Base URL of the Anthropic API (replaced only by tests).
     pub upstream: String,
     pub static_dir: PathBuf,
+    /// Folder shared with the updater container; `None` disables the update button.
+    pub update_dir: Option<PathBuf>,
     /// Set to true once, when the server is shutting down.
     pub shutdown: watch::Receiver<bool>,
     /// Random per server start.
@@ -60,6 +63,7 @@ struct Config {
     api_key: Option<String>,
     access: Option<(String, String)>,
     idle_limit: Option<Duration>,
+    update_dir: Option<PathBuf>,
 }
 
 fn env_value(name: &str) -> Option<String> {
@@ -103,6 +107,7 @@ fn read_config() -> Result<Config, String> {
         api_key: env_value("POPSEARCH_API_KEY"),
         access,
         idle_limit: parse_idle_minutes(env_value("POPSEARCH_CLI_IDLE_MINUTES").as_deref())?,
+        update_dir: env_value("POPSEARCH_UPDATE_DIR").map(PathBuf::from),
     })
 }
 
@@ -159,6 +164,7 @@ async fn run(config: Config) -> Result<(), String> {
         http,
         upstream: proxy::UPSTREAM.to_string(),
         static_dir: config.static_dir,
+        update_dir: config.update_dir,
         shutdown: shutdown_rx.clone(),
         boot: boot_id(),
     });

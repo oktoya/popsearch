@@ -30,6 +30,9 @@ COPY --from=server /app/server/target/release/popsearch-server /usr/local/bin/po
 COPY --from=web /app/dist-web /app/web
 RUN mkdir /data && chown node:node /data
 ENV DISABLE_AUTOUPDATER=1
+ARG POPSEARCH_REVISION=dev
+ARG POPSEARCH_BUILT=
+ENV POPSEARCH_REVISION=$POPSEARCH_REVISION POPSEARCH_BUILT=$POPSEARCH_BUILT
 USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \

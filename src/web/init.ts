@@ -9,6 +9,7 @@ import {
   stopSpeech,
 } from "./speech";
 import { initSwipe } from "./swipe";
+import { initUpdate } from "./update";
 
 export interface WebActions {
   settingsReady: Promise<unknown>;
@@ -319,6 +320,7 @@ export function initWeb(actions: WebActions): WebBar {
   hideRow("hotkey", false);
   hideRow("capture-selection", true);
   hideRow("autostart", true);
+  initUpdate();
 
   const picker = document.createElement("input");
   picker.id = "web-camera-input";

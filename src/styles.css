@@ -143,7 +143,8 @@ body {
 }
 
 #hotkey-change,
-#hotkey-reset {
+#hotkey-reset,
+#web-update {
   font-family: inherit;
   color: inherit;
   background: var(--q-bg);
@@ -151,6 +152,11 @@ body {
   border-radius: 4px;
   padding: 3px 10px;
   cursor: pointer;
+}
+
+#web-update:disabled {
+  opacity: 0.4;
+  cursor: default;
 }
 
 .setting-msg {

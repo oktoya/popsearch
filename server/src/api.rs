@@ -23,7 +23,7 @@ use crate::provider_cli::{self, AttachmentInput};
 use crate::records::Entry;
 use crate::service::Question;
 use crate::settings::Settings;
-use crate::{App, CLIENT_HEADER, history, office, og};
+use crate::{App, CLIENT_HEADER, history, office, og, update};
 
 const CLIENT_ID_LIMIT: usize = 100;
 
@@ -225,6 +225,11 @@ fn run(app: &App, client: &str, cmd: &str, value: Value) -> Result<Value, Failur
             Ok(Value::Null)
         }
         "resume" => reply(app.service.resume(client)),
+        "web_update_status" => reply(update::status(app.update_dir.as_deref())),
+        "web_update_start" => {
+            update::start(app.update_dir.as_deref())?;
+            Ok(Value::Null)
+        }
         "ask" => {
             let a: Ask = args(value)?;
             let question = Question {

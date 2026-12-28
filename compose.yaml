@@ -8,6 +8,10 @@
 #   POPSEARCH_INSECURE_NO_AUTH  없음 (Access 인증 필수). NAS에서는 설정하지 않는다.
 #   POPSEARCH_TAG               latest (이미지 태그. sha-xxxxxxx 나 버전(v 태그를 올린 경우)으로 고정할 수 있다)
 
+# 프로젝트 이름을 고정한다. 지금까지의 기본값(폴더 /volume1/docker/popsearch)과 같아서
+# 기존 컨테이너와 볼륨 popsearch_popsearch-data 를 그대로 쓴다.
+name: popsearch
+
 x-logging: &logging
   driver: json-file
   options:
@@ -30,10 +34,87 @@ services:
       POPSEARCH_API_KEY: ${POPSEARCH_API_KEY:-}
       # 0 = 계속 켜 둠(빠름, 메모리 사용), 숫자 = 그 시간(분) 동안 안 쓰면 끔
       POPSEARCH_CLI_IDLE_MINUTES: ${POPSEARCH_CLI_IDLE_MINUTES:-0}
+      # updater 와 함께 쓰는 폴더 (설정의 업데이트 버튼)
+      POPSEARCH_UPDATE_DIR: /update
     volumes:
       - popsearch-data:/data
+      - popsearch-update:/update
     stop_grace_period: 10s
     logging: *logging
+
+  # 설정의 업데이트 버튼을 처리한다. 이 컨테이너만 Docker 소켓을 받는다. 네트워크는 없고
+  # (이미지 받기는 Docker 데몬이 한다), 웹 서버는 /update 에 요청 파일만 쓴다.
+  updater:
+    # docker:27-cli 이미지에는 `docker compose` 플러그인이 들어 있다.
+    image: docker:27-cli
+    init: true
+    restart: unless-stopped
+    network_mode: none
+    logging: *logging
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock
+      - popsearch-update:/update
+      - ./:/project:ro
+    working_dir: /project
+    entrypoint: ["/bin/sh", "-c"]
+    # 셸의 $ 는 compose 때문에 $$ 로 적는다.
+    command:
+      - |
+        # Container Manager 프로젝트는 docker-compose.yml 을 쓰기도 한다.
+        dc() {
+          file=/project/compose.yaml
+          [ -e "$$file" ] || file=/project/docker-compose.yml
+          docker compose -p popsearch --project-directory /project -f "$$file" "$$@"
+        }
+
+        # 상태 파일 한 줄: 상태<TAB>유닉스초<TAB>메시지
+        write_status() {
+          rm -f /update/status.tmp
+          printf '%s\t%s\t%s\n' "$$1" "$$(date +%s)" "$$2" > /update/status.tmp &&
+            mv /update/status.tmp /update/status
+          echo "updater: $$1 $$2"
+        }
+
+        last_line() {
+          printf '%s\n' "$$1" | tail -n 1 | tr -d '\t\r'
+        }
+
+        update() {
+          write_status pulling ""
+          cid=$$(dc ps -a -q popsearch)
+          old=$$(docker inspect -f '{{.Image}}' "$$cid")
+          if ! out=$$(dc pull popsearch 2>&1); then
+            write_status error "$$(last_line "$$out")"
+            return
+          fi
+          ref=$$(dc config --images popsearch)
+          if ! new=$$(docker image inspect -f '{{.Id}}' "$$ref" 2>&1); then
+            write_status error "$$(last_line "$$new")"
+            return
+          fi
+          if [ "$$old" = "$$new" ]; then
+            write_status uptodate ""
+            return
+          fi
+          write_status restarting ""
+          if out=$$(dc up -d --no-deps popsearch 2>&1); then
+            write_status done ""
+          else
+            write_status error "$$(last_line "$$out")"
+          fi
+        }
+
+        # popsearch(node, uid 1000)가 요청 파일을 쓸 수 있게 한다.
+        chown 1000:1000 /update
+        rm -f /update/request /update/request.tmp
+        echo "updater: ready"
+        while true; do
+          if [ -e /update/request ]; then
+            rm -f /update/request
+            update
+          fi
+          sleep 3
+        done
 
   cloudflared:
     image: cloudflare/cloudflared:latest
@@ -48,3 +129,4 @@ services:
 
 volumes:
   popsearch-data:
+  popsearch-update:
