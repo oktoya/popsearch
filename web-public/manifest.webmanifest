@@ -1,8 +1,8 @@
 {
   "name": "PopSearch",
   "short_name": "PopSearch",
-  "id": "/",
-  "start_url": "/",
+  "id": "/?app=popsearch",
+  "start_url": "/?app=popsearch",
   "scope": "/",
   "display": "standalone",
   "background_color": "#ffffff",
