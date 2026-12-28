@@ -8,7 +8,7 @@
 - macOS 지원 (Apple Silicon 맥 전용. 소스에서 빌드하거나 빌드한 앱을 복사해 씁니다 — [아래](#macos에서-빌드하기) 참고)
 - [Tauri 2](https://tauri.app) 기반이라 가볍습니다 (설치 파일 약 3MB)
 
-아이폰 동작 버튼으로도 쓸 수 있습니다. NAS 같은 내 서버에서 Docker로 웹 버전을 돌리고 Cloudflare Tunnel + Access로 본인만 접속하는 방식이며, 설치 방법은 [docs/iphone.md](docs/iphone.md)에 있습니다.
+아이폰 동작 버튼으로도 쓸 수 있습니다. NAS 같은 내 서버에서 Docker로 웹 버전을 돌리고 Cloudflare Tunnel + Access로 본인만 접속하는 방식이며, 설치 방법은 [docs/iphone.md](docs/iphone.md)에 있습니다. 설치한 뒤에는 웹 설정의 **업데이트** 버튼 하나로 새 버전이 적용됩니다(같은 문서 6장).
 
 ## 화면
 

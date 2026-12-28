@@ -22,3 +22,7 @@ Constraints:
 
 ## Review 1
 PASS. `pull_policy: ${POPSEARCH_PULL_POLICY:-always}` follows option (a), and the local-build docs are updated. `html.web button { touch-action: manipulation; }` is added. `build:web` passes. Still to check on the NAS: whether the Container Manager build button runs `up`, so that the policy applies.
+
+## 1단계 직접 수정 (문구)
+- docs/iphone.md section 6: added notes to wait for Actions, the commit hash check, the DSM "unexpected stop" mail, and that cloudflared is not updated by the button.
+- README.md: one sentence saying that updates are one button (pointing to docs section 6).

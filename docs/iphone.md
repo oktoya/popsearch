@@ -270,7 +270,10 @@ sudo docker compose pull
 sudo docker compose up -d
 ```
 
-- main에 푸시하면 몇 분 뒤 새 이미지가 올라옵니다(저장소의 **Actions** 탭에서 확인).
+- main에 푸시하면 4~5분 뒤 새 이미지가 올라옵니다. 저장소의 **Actions** 탭에 초록 체크가 뜬 뒤에 버튼을 누르세요. 그 전에 누르면 "이미 최신입니다"가 나옵니다. 문서만 바꾼 푸시처럼 웹 서버에 들어가는 파일이 바뀌지 않았으면 새 이미지가 만들어지지 않습니다.
+- 업데이트되면 설정의 버전 옆 커밋 해시가 방금 푸시한 커밋으로 바뀝니다.
+- 업데이트할 때 DSM이 `popsearch` 컨테이너가 "예기치 않게 종료되었다"는 알림을 보낼 수 있습니다. 컨테이너를 새로 만들면서 옛것을 멈춘 것이라 정상입니다.
+- 버튼은 `popsearch`만 바꿉니다. `cloudflared`는 가끔 Container Manager에서 프로젝트를 빌드하거나 `sudo docker compose pull`을 실행해 최신으로 받습니다.
 - 특정 버전으로 고정하거나 되돌리려면 `.env`의 `POPSEARCH_TAG`에 태그(예: GitHub 패키지 페이지의 `sha-xxxxxxx`)를 넣고 `sudo docker compose up -d`를 실행합니다.
 - `compose.yaml` 자체가 바뀌었다면 먼저 4-1의 명령으로 다시 내려받습니다.
 
