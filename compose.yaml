@@ -6,6 +6,7 @@
 #   POPSEARCH_STATIC            /app/web
 #   POPSEARCH_CLAUDE_BIN        없음 (PATH에서 claude를 찾음. PATH, HOME은 이미지 기본값)
 #   POPSEARCH_INSECURE_NO_AUTH  없음 (Access 인증 필수). NAS에서는 설정하지 않는다.
+#   POPSEARCH_TAG               latest (이미지 태그. sha-xxxxxxx 나 버전(v 태그를 올린 경우)으로 고정할 수 있다)
 
 x-logging: &logging
   driver: json-file
@@ -15,6 +16,9 @@ x-logging: &logging
 
 services:
   popsearch:
+    # 평소에는 `docker compose pull` 로 GitHub Actions가 빌드한 이미지를 받는다.
+    # `up -d --build` 는 대신 이 폴더의 소스로 직접 빌드한다.
+    image: ghcr.io/oktoya/popsearch:${POPSEARCH_TAG:-latest}
     build: .
     init: true
     restart: unless-stopped

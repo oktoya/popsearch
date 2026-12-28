@@ -68,11 +68,22 @@ Container Manager(Docker)가 설치돼 있고 SSH가 켜져 있어야 합니다.
 
 ### 4-1. 소스 복사
 
-맥의 팝써치 저장소 폴더에서 실행합니다. **커밋한 내용만** 복사됩니다.
+NAS에는 `compose.yaml`과 `.env.example` 두 파일만 있으면 됩니다. NAS에 SSH로 접속해서 실행합니다.
+
+```bash
+mkdir -p /volume1/docker/popsearch
+cd /volume1/docker/popsearch
+curl -fsSLO https://raw.githubusercontent.com/oktoya/popsearch/main/compose.yaml
+curl -fsSLO https://raw.githubusercontent.com/oktoya/popsearch/main/.env.example
+```
+
+NAS에서 소스로 직접 빌드하려면 대신 전체를 복사합니다. 맥의 팝써치 저장소 폴더에서 실행합니다. **커밋한 내용만** 복사됩니다.
 
 ```bash
 git archive HEAD | ssh <계정>@<NAS주소> 'mkdir -p /volume1/docker/popsearch && tar x -C /volume1/docker/popsearch'
 ```
+
+NAS가 로그인 없이 이미지를 받으려면 GHCR 패키지가 공개(Public)여야 합니다. 처음 한 번 패키지 페이지(GitHub 프로필 > **Packages** > `popsearch` > **Package settings**)에서 visibility를 **Public**으로 바꿉니다. 비공개로 두려면 `read:packages` 권한 토큰으로 `sudo docker login ghcr.io`를 합니다.
 
 ### 4-2. `.env` 채우기
 
@@ -90,12 +101,13 @@ vi .env
 ### 4-3. 실행과 로그 확인
 
 ```bash
-sudo docker compose up -d --build
+sudo docker compose pull
+sudo docker compose up -d
 sudo docker compose ps
 sudo docker compose logs --tail=50 popsearch cloudflared
 ```
 
-- 첫 빌드는 Rust 컴파일 때문에 오래 걸립니다.
+- 이미지는 GitHub Actions가 빌드해 두므로 내려받기만 합니다. 소스를 복사한 경우에는 `sudo docker compose up -d --build`로 NAS에서 직접 빌드할 수 있습니다.
 - `popsearch` 로그에 `listening on 0.0.0.0:8080`이 보이고 상태가 `healthy`가 된 뒤 `cloudflared`가 시작됩니다.
 - CLI 방식을 쓴다면 토큰이 되는지 확인합니다(구독 사용량을 조금 씁니다).
 
@@ -199,13 +211,17 @@ PC 브라우저(맥북 등)에서 카메라가 있으면 사진 버튼이 **카�
 
 ## 6. 업데이트
 
-맥에서 4-1의 복사 명령을 다시 실행한 뒤, NAS에서 실행합니다. `.env`와 기록은 그대로 남습니다.
+NAS에서 실행합니다. `.env`와 기록은 그대로 남습니다.
 
 ```bash
 cd /volume1/docker/popsearch
-sudo docker compose pull cloudflared
-sudo docker compose up -d --build
+sudo docker compose pull
+sudo docker compose up -d
 ```
+
+- main에 푸시하면 몇 분 뒤 새 이미지가 올라옵니다(저장소의 **Actions** 탭에서 확인).
+- 특정 버전으로 고정하거나 되돌리려면 `.env`의 `POPSEARCH_TAG`에 태그(예: GitHub 패키지 페이지의 `sha-xxxxxxx`)를 넣고 `sudo docker compose up -d`를 실행합니다.
+- `compose.yaml` 자체가 바뀌었다면 먼저 4-1의 명령으로 다시 내려받습니다.
 
 기록은 Docker 볼륨에 있습니다. `sudo docker compose down -v`는 볼륨까지 지우므로 쓰지 마세요.
 
@@ -216,7 +232,7 @@ sudo docker compose up -d --build
 | 동작 버튼으로 열었더니 로그인 화면이 나옴 | Access 로그인이 만료됐습니다. 페이지를 한 번 열어 다시 로그인하세요. 이때 링크에 질문을 담아 열었다면 그 질문은 사라지므로 다시 질문합니다. |
 | 말해도 글자가 나오지 않음 | 마이크 버튼을 눌러 멈추고 다시 시도합니다. 그래도 안 되면 키보드의 마이크 키를 씁니다. 계속 그러면 Safari를 완전히 종료한 뒤 다시 엽니다. |
 | CLI 답변이 401 또는 로그인 오류 | 토큰이 틀렸거나 만료됐습니다. 맥에서 `claude setup-token`을 다시 실행해 `.env`의 `CLAUDE_CODE_OAUTH_TOKEN`을 바꾸고 `sudo docker compose up -d`를 실행합니다. |
-| Claude Code 버전을 올린 뒤 `Illegal instruction` | 새 버전이 NAS의 CPU에서 돌지 않는 것입니다. 2.1.358로 되돌립니다: `sudo docker compose build --build-arg CLAUDE_CODE_VERSION=2.1.358 popsearch && sudo docker compose up -d` (`Dockerfile`의 기본값을 바꿨다면 그 값도 되돌립니다). |
+| Claude Code 버전을 올린 뒤 `Illegal instruction` | 새 버전이 NAS의 CPU에서 돌지 않는 것입니다. 2.1.358로 되돌립니다: `sudo docker compose build --build-arg CLAUDE_CODE_VERSION=2.1.358 popsearch && sudo docker compose up -d` (`Dockerfile`의 기본값을 바꿨다면 그 값도 되돌립니다). 이 명령은 NAS에서 직접 빌드하므로 4-1의 소스 전체 복사가 필요합니다. |
 | 서버가 403을 돌려줌 | `CF_ACCESS_TEAM_DOMAIN` 또는 `CF_ACCESS_AUD`가 Access 애플리케이션과 다릅니다. 팀 도메인에 `https://`나 `/`가 붙지 않았는지도 확인하고, 고친 뒤 `sudo docker compose up -d`를 실행합니다. |
 | `popsearch`가 계속 다시 시작됨 | `sudo docker compose logs popsearch`를 확인합니다. `CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD must both be set`이면 `.env`의 두 값이 비어 있는 것입니다. |
 | API 답변은 Safari를 벗어나면 멈추는데 CLI 답변은 이어짐 | 정상 동작입니다. CLI 답변은 서버가 받아 두었다가 돌아오면 이어서 보여 주고, API 답변은 브라우저가 직접 받는 흐름이라 끊기면 멈춥니다. 긴 답이 필요하면 화면을 켜 두거나 CLI 방식을 쓰세요. |
