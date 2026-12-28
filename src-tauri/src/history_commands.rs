@@ -60,6 +60,18 @@ pub fn history_delete(state: tauri::State<History>, id: i64) -> Result<(), Strin
 }
 
 #[tauri::command]
+pub fn history_pin(state: tauri::State<History>, id: i64, pinned: bool) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    history::set_pinned(&conn, id, pinned).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
+pub fn history_reorder_pins(state: tauri::State<History>, ids: Vec<i64>) -> Result<(), String> {
+    let conn = state.0.lock().map_err(|e| e.to_string())?;
+    history::reorder_pins(&conn, &ids).map_err(|e| e.to_string())
+}
+
+#[tauri::command]
 pub fn save_text_file(path: String, content: String) -> Result<(), String> {
     fs::write(path, content).map_err(|e| e.to_string())
 }

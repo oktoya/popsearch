@@ -13,6 +13,7 @@ pub struct ConversationSummary {
     pub provider: String,
     pub model: String,
     pub updated_at: i64,
+    pub pinned: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -49,7 +50,8 @@ CREATE TABLE IF NOT EXISTS conversations(
     provider TEXT NOT NULL,
     model TEXT NOT NULL,
     created_at INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    pin_order INTEGER
 );
 CREATE TABLE IF NOT EXISTS messages(
     id INTEGER PRIMARY KEY,
@@ -101,6 +103,13 @@ fn init(conn: &Connection) -> rusqlite::Result<()> {
     }
     if !has_model_id {
         conn.execute_batch("ALTER TABLE messages ADD COLUMN model_id TEXT;")?;
+    }
+    let has_pin_order = conn
+        .prepare("SELECT 1 FROM pragma_table_info('conversations') WHERE name = 'pin_order'")?
+        .exists([])?;
+    if !has_pin_order {
+        // NULL = not pinned; a smaller value is higher in the list.
+        conn.execute_batch("ALTER TABLE conversations ADD COLUMN pin_order INTEGER;")?;
     }
     Ok(())
 }
@@ -190,26 +199,68 @@ pub fn list(conn: &Connection, query: &str, limit: i64) -> rusqlite::Result<Vec<
             provider: r.get(2)?,
             model: r.get(3)?,
             updated_at: r.get(4)?,
+            pinned: r.get(5)?,
         })
     };
     if query.is_empty() {
         let mut stmt = conn.prepare(
-            "SELECT id, title, provider, model, updated_at FROM conversations ORDER BY updated_at DESC, id DESC LIMIT ?1",
+            "SELECT id, title, provider, model, updated_at, pin_order IS NOT NULL FROM conversations
+             ORDER BY (pin_order IS NULL), pin_order ASC, updated_at DESC, id DESC LIMIT ?1",
         )?;
         let rows = stmt.query_map(params![limit], map)?;
         rows.collect()
     } else {
         let pat = format!("%{}%", escape_like(query));
         let mut stmt = conn.prepare(
-            "SELECT id, title, provider, model, updated_at FROM conversations c
+            "SELECT id, title, provider, model, updated_at, pin_order IS NOT NULL FROM conversations c
              WHERE c.title LIKE ?1 ESCAPE '\\'
                 OR EXISTS (SELECT 1 FROM messages m WHERE m.conversation_id = c.id
                            AND (m.question LIKE ?1 ESCAPE '\\' OR m.answer LIKE ?1 ESCAPE '\\'))
-             ORDER BY updated_at DESC, id DESC LIMIT ?2",
+             ORDER BY (pin_order IS NULL), pin_order ASC, updated_at DESC, id DESC LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![pat, limit], map)?;
         rows.collect()
     }
+}
+
+/// Pinning puts the conversation on top of the pinned ones; `updated_at` stays.
+pub fn set_pinned(conn: &Connection, id: i64, pinned: bool) -> rusqlite::Result<()> {
+    let sql = if pinned {
+        "UPDATE conversations SET pin_order =
+             (SELECT COALESCE(MIN(pin_order), 0) - 1 FROM conversations WHERE pin_order IS NOT NULL)
+         WHERE id = ?1"
+    } else {
+        "UPDATE conversations SET pin_order = NULL WHERE id = ?1"
+    };
+    conn.execute(sql, params![id])?;
+    Ok(())
+}
+
+/// Puts the pinned conversations in the order of `ids`. Ids that are not pinned
+/// are ignored; pinned ones that are left out follow in their previous order.
+pub fn reorder_pins(conn: &Connection, ids: &[i64]) -> rusqlite::Result<()> {
+    let tx = conn.unchecked_transaction()?;
+    let mut rest = tx
+        .prepare(
+            "SELECT id FROM conversations WHERE pin_order IS NOT NULL
+             ORDER BY pin_order ASC, updated_at DESC, id DESC",
+        )?
+        .query_map([], |r| r.get::<_, i64>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut order = Vec::with_capacity(rest.len());
+    for id in ids {
+        if let Some(at) = rest.iter().position(|p| p == id) {
+            order.push(rest.remove(at));
+        }
+    }
+    order.append(&mut rest);
+    for (index, id) in order.iter().enumerate() {
+        tx.execute(
+            "UPDATE conversations SET pin_order = ?1 WHERE id = ?2",
+            params![index as i64, id],
+        )?;
+    }
+    tx.commit()
 }
 
 pub fn get(conn: &Connection, id: i64) -> rusqlite::Result<ConversationDetail> {
@@ -405,5 +456,76 @@ mod tests {
         let src = vec![Source { url: "https://b.com".into(), title: "B".into() }];
         add(&conn, Some(1), "api", "haiku", "q2", &[], "a2", &src, false, None).unwrap();
         assert_eq!(get(&conn, 1).unwrap().messages[1].sources, src);
+    }
+
+    /// Conversations 1..=n with distinct `updated_at`, the last one the newest.
+    fn seeded(n: i64) -> Connection {
+        let conn = mem();
+        for i in 1..=n {
+            let id = add(&conn, None, "cli", "haiku", &format!("q{i}"), &[], "a", &[], false, None).unwrap();
+            conn.execute("UPDATE conversations SET updated_at = ?1 WHERE id = ?1", params![id]).unwrap();
+        }
+        conn
+    }
+
+    fn ids(conn: &Connection, query: &str, limit: i64) -> Vec<i64> {
+        list(conn, query, limit).unwrap().iter().map(|c| c.id).collect()
+    }
+
+    #[test]
+    fn migrates_pin_column() {
+        let conn = Connection::open_in_memory().unwrap();
+        conn.execute_batch(
+            "CREATE TABLE conversations(
+                id INTEGER PRIMARY KEY, title TEXT NOT NULL, provider TEXT NOT NULL,
+                model TEXT NOT NULL, created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL);
+             INSERT INTO conversations VALUES (1, 't', 'cli', 'haiku', 1, 1);",
+        )
+        .unwrap();
+        init(&conn).unwrap();
+        init(&conn).unwrap();
+        assert!(!list(&conn, "", 100).unwrap()[0].pinned);
+        set_pinned(&conn, 1, true).unwrap();
+        assert!(list(&conn, "", 100).unwrap()[0].pinned);
+    }
+
+    #[test]
+    fn pin_puts_on_top_and_unpin_restores() {
+        let conn = seeded(3);
+        set_pinned(&conn, 1, true).unwrap();
+        let rows = list(&conn, "", 100).unwrap();
+        assert_eq!(rows.iter().map(|c| c.id).collect::<Vec<_>>(), vec![1, 3, 2]);
+        assert_eq!(rows.iter().map(|c| c.pinned).collect::<Vec<_>>(), vec![true, false, false]);
+        assert_eq!(rows[0].updated_at, 1);
+        assert_eq!(ids(&conn, "", 1), vec![1]);
+        set_pinned(&conn, 1, false).unwrap();
+        assert_eq!(ids(&conn, "", 100), vec![3, 2, 1]);
+        assert!(list(&conn, "", 100).unwrap().iter().all(|c| !c.pinned));
+    }
+
+    #[test]
+    fn multiple_pins_and_reorder() {
+        let conn = seeded(5);
+        for id in [1, 2, 3] {
+            set_pinned(&conn, id, true).unwrap();
+        }
+        assert_eq!(ids(&conn, "", 100), vec![3, 2, 1, 5, 4]);
+        // Unpinned (5) and unknown (99) ids are ignored.
+        reorder_pins(&conn, &[1, 5, 99, 3, 2]).unwrap();
+        assert_eq!(ids(&conn, "", 100), vec![1, 3, 2, 5, 4]);
+        assert!(!list(&conn, "", 100).unwrap()[3].pinned);
+        // Pins left out keep their relative order after the given ones.
+        reorder_pins(&conn, &[2]).unwrap();
+        assert_eq!(ids(&conn, "", 100), vec![2, 1, 3, 5, 4]);
+        set_pinned(&conn, 4, true).unwrap();
+        assert_eq!(ids(&conn, "", 100), vec![4, 2, 1, 3, 5]);
+    }
+
+    #[test]
+    fn search_keeps_pinned_first() {
+        let conn = seeded(3);
+        set_pinned(&conn, 1, true).unwrap();
+        assert_eq!(ids(&conn, "q", 100), vec![1, 3, 2]);
+        assert_eq!(ids(&conn, "q", 1), vec![1]);
     }
 }

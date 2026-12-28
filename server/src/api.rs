@@ -122,6 +122,17 @@ struct HistoryId {
 }
 
 #[derive(Deserialize)]
+struct HistoryPin {
+    id: i64,
+    pinned: bool,
+}
+
+#[derive(Deserialize)]
+struct HistoryReorderPins {
+    ids: Vec<i64>,
+}
+
+#[derive(Deserialize)]
 struct ExtractOffice {
     name: String,
     data: String,
@@ -182,6 +193,16 @@ fn run(app: &App, client: &str, cmd: &str, value: Value) -> Result<Value, Failur
         "history_delete" => {
             let a: HistoryId = args(value)?;
             app.service.hub.delete_conversation(a.id)?;
+            Ok(Value::Null)
+        }
+        "history_pin" => {
+            let a: HistoryPin = args(value)?;
+            app.records.set_pinned(a.id, a.pinned)?;
+            Ok(Value::Null)
+        }
+        "history_reorder_pins" => {
+            let a: HistoryReorderPins = args(value)?;
+            app.records.reorder_pins(&a.ids)?;
             Ok(Value::Null)
         }
         "extract_office" => {

@@ -686,6 +686,74 @@ table.has-copy > .block-copy {
   background: rgba(128, 128, 128, 0.25);
 }
 
+.history-item-pin {
+  display: none;
+  position: absolute;
+  top: 50%;
+  right: 34px;
+  transform: translateY(-50%);
+  padding: 2px 6px;
+  font-size: 13px;
+  line-height: 1;
+  background: transparent;
+  border: none;
+  border-radius: 4px;
+  cursor: pointer;
+  color: inherit;
+}
+
+.history-item-pin svg {
+  display: block;
+  margin: 0 auto;
+}
+
+.history-item-pin:hover {
+  background: rgba(128, 128, 128, 0.25);
+}
+
+.history-item:hover .history-item-pin,
+.history-item:focus .history-item-pin,
+.history-item.pinned .history-item-pin {
+  display: block;
+}
+
+.history-item .history-title {
+  padding-right: 58px;
+}
+
+.history-item.pinned {
+  cursor: default;
+  user-select: none;
+  -webkit-user-select: none;
+  -webkit-touch-callout: none;
+}
+
+.history-item.pinned:not(:hover):not(:focus):not(.dragging) {
+  background: rgba(128, 128, 128, 0.08);
+}
+
+/* The line between the pinned and the other conversations. */
+.history-item.pinned:has(+ .history-item:not(.pinned)) {
+  margin-bottom: 9px;
+}
+
+.history-item.pinned:has(+ .history-item:not(.pinned))::after {
+  content: "";
+  position: absolute;
+  left: 8px;
+  right: 8px;
+  bottom: -5px;
+  border-bottom: 1px solid var(--border);
+}
+
+.history-item.dragging {
+  z-index: 1;
+  background: var(--q-bg);
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.3);
+  cursor: grabbing;
+  touch-action: none;
+}
+
 .history-title {
   padding-right: 28px;
   white-space: nowrap;
@@ -1079,8 +1147,18 @@ html.web .history-title {
   padding-right: 48px;
 }
 
-/* No hover on touch screens: the delete button is always shown. */
+/* The delete button is 40px wide on the web: the pin button sits beside it. */
+html.web .history-item-pin {
+  right: 48px;
+}
+
+html.web .history-item .history-title {
+  padding-right: 90px;
+}
+
+/* No hover on touch screens: the pin and delete buttons are always shown. */
 @media (hover: none) {
+  html.web .history-item-pin,
   html.web .history-item-delete {
     display: block;
   }

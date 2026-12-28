@@ -114,6 +114,14 @@ impl Records {
         Ok(())
     }
 
+    pub fn set_pinned(&self, id: i64, pinned: bool) -> Result<(), String> {
+        history::set_pinned(&*self.db()?, id, pinned).map_err(|e| e.to_string())
+    }
+
+    pub fn reorder_pins(&self, ids: &[i64]) -> Result<(), String> {
+        history::reorder_pins(&*self.db()?, ids).map_err(|e| e.to_string())
+    }
+
     pub fn clear_current(&self) {
         let _db = self.db();
         let _ = fs::remove_file(&self.current);

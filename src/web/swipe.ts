@@ -149,6 +149,11 @@ export function initSwipe(pages: SwipePages): () => void {
     }
     const dx = touch.clientX - gesture.x;
     const dy = touch.clientY - gesture.y;
+    // A history row is being dragged: not a swipe.
+    if (document.querySelector(".history-item.dragging")) {
+      drop();
+      return;
+    }
     record(gesture.track, touch.clientX, e.timeStamp);
     if (!gesture.horizontal) {
       if (Math.max(Math.abs(dx), Math.abs(dy)) < LOCK_PX) return;

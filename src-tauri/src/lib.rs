@@ -405,6 +405,8 @@ pub fn run() {
             history_commands::history_list,
             history_commands::history_get,
             history_commands::history_delete,
+            history_commands::history_pin,
+            history_commands::history_reorder_pins,
             history_commands::save_text_file
         ])
         .on_window_event(|window, event| {
