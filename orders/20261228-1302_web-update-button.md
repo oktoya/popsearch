@@ -138,3 +138,30 @@ PASS.
 - Accepted deviations: `done` is a final state, and a 10-minute timeout message is shown.
 - `dc()` picks `compose.yaml` or `docker-compose.yml`. The docs have 4-4 (Container Manager project), section 6, and a troubleshooting row. SPEC is updated.
 - Builds and 81 server tests pass (coder). Real NAS behavior is still to be checked on the device.
+
+## Order 3 — drop `build: .` from compose
+
+요약: Container Manager의 "빌드"가 `build: .` 때문에 NAS에서 (옛) 소스로 Rust 빌드를 했다. compose는 GHCR 이미지만 쓰게 하고, 직접 빌드는 별도 태그(`local`)로 하는 방법을 문서에 남긴다.
+
+1. `compose.yaml`, service `popsearch`:
+   - Remove the `build: .` line.
+   - Replace the two comment lines above `image:` with Korean comments:
+     - The image is built by GitHub Actions; `docker compose pull`, the project's build button, and the settings update button all only download it.
+     - To use a locally built image: in a source checkout run `sudo docker build -t ghcr.io/oktoya/popsearch:local .`, set `POPSEARCH_TAG=local` in `.env`, then `sudo docker compose up -d`.
+     - While pinned to `local`, the update button fails (there is no `local` on GHCR). Empty `POPSEARCH_TAG` returns to `latest`.
+2. `docs/iphone.md`:
+   - 4-1: rewrite the paragraph "NAS에서 소스로 직접 빌드하려면 …" and its `git archive` block so that it describes the same local-build path. Copy the source to a separate folder (e.g. `/volume1/docker/popsearch-src`), `docker build -t ghcr.io/oktoya/popsearch:local .` there, and set `POPSEARCH_TAG=local` in the popsearch folder's `.env`. Also say that the popsearch folder itself needs only `compose.yaml`, `.env.example` and `.env`. Old source files copied there before can be deleted.
+   - 4-3: the bullet that mentions `sudo docker compose up -d --build`: say the image is only downloaded, and point to 4-1 for building locally.
+   - 4-4: add that the project's build button now only downloads images. If the folder holds both `compose.yaml` and `docker-compose.yml`, delete `docker-compose.yml`, because the GUI recognizes `compose.yaml` directly. Adjust the existing text that tells people to copy `compose.yaml` to `docker-compose.yml`: keep it only as a fallback for a GUI that does not recognize `compose.yaml`.
+   - Troubleshooting row `Illegal instruction`: the image's Claude Code version comes from the `CLAUDE_CODE_VERSION` default in `Dockerfile`, built by Actions. Fix:
+     - Immediate: set `POPSEARCH_TAG` to the previous working `sha-xxxxxxx` (from the GitHub package page), then `sudo docker compose up -d`.
+     - Lasting: revert the default in `Dockerfile` to 2.1.358 and push; after the new image is built, empty `POPSEARCH_TAG` and press update.
+3. `SPEC.md` line about GHCR: replace "`build: .`는 직접 빌드용으로 남긴다" with: compose has no `build:`; for a local build, tag the image `:local` and set `POPSEARCH_TAG=local`.
+
+Constraints:
+- Never rewrite or regenerate a whole file. Edit only these parts.
+- compose.yaml must still parse as YAML; the updater script must stay unchanged.
+- When done, list the files you changed.
+
+## Review 3
+PASS. `build: .` is removed and the updater script is unchanged. Docs cover the `:local` build path, the 4-4 cleanup and the new `Illegal instruction` fix. SPEC is synced.

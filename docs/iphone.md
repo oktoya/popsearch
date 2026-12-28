@@ -77,11 +77,29 @@ curl -fsSLO https://raw.githubusercontent.com/oktoya/popsearch/main/compose.yaml
 curl -fsSLO https://raw.githubusercontent.com/oktoya/popsearch/main/.env.example
 ```
 
-NAS에서 소스로 직접 빌드하려면 대신 전체를 복사합니다. 맥의 팝써치 저장소 폴더에서 실행합니다. **커밋한 내용만** 복사됩니다.
+`popsearch` 폴더에는 `compose.yaml`, `.env.example`, `.env`만 있으면 됩니다. 전에 그 폴더에 복사해 둔 소스 파일은 지워도 됩니다.
+
+NAS에서 소스로 직접 빌드하려면 소스를 별도 폴더에 복사합니다. 맥의 팝써치 저장소 폴더에서 실행합니다. **커밋한 내용만** 복사됩니다.
 
 ```bash
-git archive HEAD | ssh <계정>@<NAS주소> 'mkdir -p /volume1/docker/popsearch && tar x -C /volume1/docker/popsearch'
+git archive HEAD | ssh <계정>@<NAS주소> 'mkdir -p /volume1/docker/popsearch-src && tar x -C /volume1/docker/popsearch-src'
 ```
+
+NAS에 SSH로 접속해 그 폴더에서 `local` 태그로 빌드합니다.
+
+```bash
+cd /volume1/docker/popsearch-src
+sudo docker build -t ghcr.io/oktoya/popsearch:local .
+```
+
+그다음 `popsearch` 폴더의 `.env`에 `POPSEARCH_TAG=local`을 넣고(4-2) 적용합니다.
+
+```bash
+cd /volume1/docker/popsearch
+sudo docker compose up -d
+```
+
+`local`로 고정한 동안에는 GHCR에 `local` 태그가 없어 업데이트 버튼이 실패합니다. `POPSEARCH_TAG`를 비우면 `latest`로 돌아옵니다.
 
 NAS가 로그인 없이 이미지를 받으려면 GHCR 패키지가 공개(Public)여야 합니다. 처음 한 번 패키지 페이지(GitHub 프로필 > **Packages** > `popsearch` > **Package settings**)에서 visibility를 **Public**으로 바꿉니다. 비공개로 두려면 `read:packages` 권한 토큰으로 `sudo docker login ghcr.io`를 합니다.
 
@@ -107,7 +125,7 @@ sudo docker compose ps
 sudo docker compose logs --tail=50 popsearch cloudflared updater
 ```
 
-- 이미지는 GitHub Actions가 빌드해 두므로 내려받기만 합니다. 소스를 복사한 경우에는 `sudo docker compose up -d --build`로 NAS에서 직접 빌드할 수 있습니다.
+- 이미지는 GitHub Actions가 빌드해 두므로 내려받기만 합니다. NAS에서 직접 빌드하는 방법은 4-1에 있습니다.
 - `popsearch` 로그에 `listening on 0.0.0.0:8080`이 보이고 상태가 `healthy`가 된 뒤 `cloudflared`가 시작됩니다.
 - CLI 방식을 쓴다면 토큰이 되는지 확인합니다(구독 사용량을 조금 씁니다).
 
@@ -123,18 +141,20 @@ DSM의 **Container Manager > 프로젝트 > 생성**에서 만듭니다.
 - 경로: `/volume1/docker/popsearch`
 - 원본: 기존 compose 파일 사용
 
-화면이 `docker-compose.yml`만 받으면 먼저 파일을 복사합니다.
+화면은 `compose.yaml`을 그대로 인식합니다. 폴더에 `compose.yaml`과 `docker-compose.yml`이 둘 다 있으면 `docker-compose.yml`을 지웁니다.
+
+`compose.yaml`을 인식하지 못하고 `docker-compose.yml`만 받는 화면이라면 그때만 파일을 복사합니다.
 
 ```bash
 cd /volume1/docker/popsearch
 cp compose.yaml docker-compose.yml
 ```
 
-업데이트 도우미는 두 파일 이름을 모두 처리합니다. 두 파일이 다 있으면 화면이 한쪽을 골라 쓸 수 있으므로 내용을 똑같이 유지하세요. 업데이트하려고 `compose.yaml`을 다시 내려받았다면 `docker-compose.yml`에도 덮어씁니다.
+업데이트 도우미는 두 파일 이름을 모두 처리합니다. 이렇게 복사해서 쓸 때는 두 파일의 내용을 똑같이 유지하세요. 업데이트하려고 `compose.yaml`을 다시 내려받았다면 `docker-compose.yml`에도 덮어씁니다.
 
 SSH에서 이미 실행한 설치라면 먼저 `sudo docker compose down`으로 내린 다음 프로젝트를 만듭니다. `-v`는 절대 붙이지 마세요. 기록은 볼륨 `popsearch_popsearch-data`에 남습니다.
 
-그 뒤에는 프로젝트 화면에서 시작·중지하고 로그를 봅니다. 업데이트 버튼은 그대로 동작합니다.
+그 뒤에는 프로젝트 화면에서 시작·중지하고 로그를 봅니다. 업데이트 버튼은 그대로 동작합니다. 프로젝트의 빌드 버튼은 이제 NAS에서 빌드하지 않고 이미지를 내려받기만 합니다.
 
 ## 5. 아이폰
 
@@ -264,7 +284,7 @@ sudo docker compose up -d
 | 동작 버튼으로 열었더니 로그인 화면이 나옴 | Access 로그인이 만료됐습니다. 페이지를 한 번 열어 다시 로그인하세요. 이때 링크에 질문을 담아 열었다면 그 질문은 사라지므로 다시 질문합니다. |
 | 말해도 글자가 나오지 않음 | 마이크 버튼을 눌러 멈추고 다시 시도합니다. 그래도 안 되면 키보드의 마이크 키를 씁니다. 계속 그러면 Safari를 완전히 종료한 뒤 다시 엽니다. |
 | CLI 답변이 401 또는 로그인 오류 | 토큰이 틀렸거나 만료됐습니다. 맥에서 `claude setup-token`을 다시 실행해 `.env`의 `CLAUDE_CODE_OAUTH_TOKEN`을 바꾸고 `sudo docker compose up -d`를 실행합니다. |
-| Claude Code 버전을 올린 뒤 `Illegal instruction` | 새 버전이 NAS의 CPU에서 돌지 않는 것입니다. 2.1.358로 되돌립니다: `sudo docker compose build --build-arg CLAUDE_CODE_VERSION=2.1.358 popsearch && sudo docker compose up -d` (`Dockerfile`의 기본값을 바꿨다면 그 값도 되돌립니다). 이 명령은 NAS에서 직접 빌드하므로 4-1의 소스 전체 복사가 필요합니다. |
+| Claude Code 버전을 올린 뒤 `Illegal instruction` | 새 버전이 NAS의 CPU에서 돌지 않는 것입니다. 이미지의 Claude Code 버전은 `Dockerfile`의 `CLAUDE_CODE_VERSION` 기본값이며 GitHub Actions가 빌드합니다. 바로 복구하려면 `.env`의 `POPSEARCH_TAG`에 전에 잘 동작하던 `sha-xxxxxxx`(GitHub 패키지 페이지)를 넣고 `sudo docker compose up -d`를 실행합니다. 근본적으로 고치려면 `Dockerfile`의 기본값을 2.1.358로 되돌려 푸시하고, 새 이미지가 빌드된 뒤 `POPSEARCH_TAG`를 비우고 업데이트 버튼을 누릅니다. |
 | 서버가 403을 돌려줌 | `CF_ACCESS_TEAM_DOMAIN` 또는 `CF_ACCESS_AUD`가 Access 애플리케이션과 다릅니다. 팀 도메인에 `https://`나 `/`가 붙지 않았는지도 확인하고, 고친 뒤 `sudo docker compose up -d`를 실행합니다. |
 | `popsearch`가 계속 다시 시작됨 | `sudo docker compose logs popsearch`를 확인합니다. `CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD must both be set`이면 `.env`의 두 값이 비어 있는 것입니다. |
 | API 답변은 Safari를 벗어나면 멈추는데 CLI 답변은 이어짐 | 정상 동작입니다. CLI 답변은 서버가 받아 두었다가 돌아오면 이어서 보여 주고, API 답변은 브라우저가 직접 받는 흐름이라 끊기면 멈춥니다. 긴 답이 필요하면 화면을 켜 두거나 CLI 방식을 쓰세요. |

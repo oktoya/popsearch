@@ -20,10 +20,14 @@ x-logging: &logging
 
 services:
   popsearch:
-    # 평소에는 `docker compose pull` 로 GitHub Actions가 빌드한 이미지를 받는다.
-    # `up -d --build` 는 대신 이 폴더의 소스로 직접 빌드한다.
+    # 이미지는 GitHub Actions가 빌드한다. `docker compose pull`, 프로젝트의 빌드 버튼,
+    # 설정의 업데이트 버튼은 모두 그 이미지를 내려받기만 한다.
+    # 직접 빌드한 이미지를 쓰려면: 소스를 받은 폴더에서
+    # `sudo docker build -t ghcr.io/oktoya/popsearch:local .` 를 실행하고, .env 에
+    # `POPSEARCH_TAG=local` 을 넣은 뒤 `sudo docker compose up -d` 를 실행한다.
+    # local 로 고정한 동안에는 업데이트 버튼이 실패한다(GHCR에 local 태그가 없다).
+    # POPSEARCH_TAG 를 비우면 latest 로 돌아온다.
     image: ghcr.io/oktoya/popsearch:${POPSEARCH_TAG:-latest}
-    build: .
     init: true
     restart: unless-stopped
     # ports 를 열지 않는다: 접속은 cloudflared 를 통해서만.
