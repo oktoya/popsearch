@@ -71,7 +71,7 @@ Dockerfile, compose.yaml, .env.example  NAS 배포
 - 이미지는 GitHub Actions(`.github/workflows/docker.yml`)가 linux/amd64로 빌드해 `ghcr.io/oktoya/popsearch`에 올린다. 태그는 main 푸시마다 `latest`와 `sha-<짧은 해시>`, `v*` 태그를 올리면 `1.2.3`·`1.2`가 붙는다. NAS는 이 이미지를 내려받고, compose에는 `build:`가 없다. `popsearch`에는 `pull_policy: always`(`.env`의 `POPSEARCH_PULL_POLICY`로 바꿈)가 있어 `up`(Container Manager의 빌드·시작 버튼 포함) 때마다 GHCR에서 새 이미지를 확인한다. 직접 빌드할 때는 이미지에 `:local` 태그를 붙이고 `POPSEARCH_TAG=local`과 `POPSEARCH_PULL_POLICY=never`를 넣는다.
 - 프론트는 데스크톱과 같은 코드를 `vite build --mode web`(`npm run build:web`, 출력 `dist-web/`)으로 빌드하며 `@tauri-apps/*`만 `src/web/`으로 바꾼다.
 - 서버는 `provider_cli.rs`·`history.rs`·`og.rs`·`office.rs`를 `#[path]`로 공유한다(이 4개는 `tauri`를 참조하지 않는다).
-- 단축어는 `https://<주소>/`를 연다(동작 버튼을 누를 때마다 새 탭). 페이지는 하던 대화를 이어서 보여 준다(아래 "이어 보기").
+- 단축어는 Safari에 `<주소>` 탭이 있으면 그 탭으로 전환하고, 없으면 `https://<주소>/`를 새 탭으로 연다. 홈 화면 웹앱은 단축어로 열 수 없다(`webapp://`는 주소와 상관없이 다른 웹앱을 열었다, 2026-12-28 실측). 페이지는 하던 대화를 이어서 보여 준다(아래 "이어 보기").
 - `https://<주소>/#q=<인코딩된 질문>[&web=1][&m=h|s|o]` 링크도 된다. 조각(fragment)이라 질문이 Cloudflare·서버 로그에 남지 않고, 읽자마자 주소에서 지운 뒤 새 대화로 보낸다(이때는 이어 보기를 하지 않는다).
 
 ### 업데이트 버튼
