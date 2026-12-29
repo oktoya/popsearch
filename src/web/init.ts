@@ -38,6 +38,8 @@ export interface WebActions {
   // Whether an answer is being read aloud.
   reading: () => boolean;
   stopReading: () => void;
+  // Whether the conversation is a spoken one.
+  voiceTalk: () => boolean;
   hasMicDevice: () => boolean;
   addFiles: (files: File[]) => void;
   autoGrow: () => void;
@@ -98,7 +100,7 @@ const GLOBE_SHAPES: Shape[] = [
 const MAX_QUESTION_CHARS = 8000;
 // Just after an answer ends, a tap meant to stop it must not send.
 const ANSWER_END_GUARD_MS = 500;
-// A dictated request to read aloud is sent after this long without new text.
+// A dictated question that is to be sent by itself goes after this long without new text.
 const AUTO_SEND_MS = 1500;
 const FRAGMENT_MODELS: Record<string, ModelKey> = { h: "haiku", s: "sonnet", o: "opus" };
 
@@ -206,7 +208,7 @@ function initVoiceSlot(
   const justAnswered = () => performance.now() - answerEndedAt < ANSWER_END_GUARD_MS;
   // Whether the input's text came from the mic.
   let dictated = false;
-  // Set while a dictated request to read aloud is about to be sent.
+  // Set while a dictated question is about to be sent by itself.
   let autoSendTimer = 0;
   // The listening was stopped by a tap: its last words send nothing.
   let stoppedByTap = false;
@@ -282,7 +284,8 @@ function initVoiceSlot(
   function scheduleAutoSend() {
     cancelAutoSend();
     const text = input.value;
-    if (stoppedByTap || !endsWithReadRequest(text)) return;
+    if (stoppedByTap || text.trim() === "") return;
+    if (!endsWithReadRequest(text) && !actions.voiceTalk()) return;
     autoSendTimer = window.setTimeout(() => {
       if (input.value === text && !input.disabled && !actions.answering()) actions.submit();
     }, AUTO_SEND_MS);

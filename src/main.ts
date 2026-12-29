@@ -200,6 +200,37 @@ let chimeVoice: Voice | null = null;
 // Web only: the turn's spoken version arrives in parts. Null before the first part and after
 // the whole text; reading is null when the first part was not read.
 let partReading: { voice: Voice; reading: CloudReading | null } | null = null;
+// Web only: a voice conversation, in which every answer is read.
+let voiceTalk = false;
+const VOICE_TALK_KEY = "popsearch.voice-talk";
+
+// The stored id lets a reloaded page go on with it.
+function setVoiceTalk(on: boolean) {
+  voiceTalk = on;
+  if (!IS_WEB) return;
+  try {
+    if (!on) localStorage.removeItem(VOICE_TALK_KEY);
+    else if (conversationId !== null) {
+      localStorage.setItem(VOICE_TALK_KEY, String(conversationId));
+    }
+  } catch {
+    // No storage: this page's own memory.
+  }
+}
+
+function storedVoiceTalk(): string | null {
+  try {
+    return localStorage.getItem(VOICE_TALK_KEY);
+  } catch {
+    return null;
+  }
+}
+
+// At the first voice event of a turn: a spoken question makes this a voice conversation.
+function startVoiceTalk() {
+  if (!IS_WEB || !pendingSave?.spoken || pendingSave.resumed || pendingSave.stopping) return;
+  if (canReadAloud()) setVoiceTalk(true);
+}
 
 function markListenButton(voice: Voice) {
   if (voice.button) voice.button.textContent = voice === readingVoice ? "■ 그만" : "🔊 듣기";
@@ -271,6 +302,7 @@ function addListenButton(actions: HTMLElement, voice: Voice) {
   button.className = "listen-btn";
   button.addEventListener("click", () => {
     if (voice === readingVoice) {
+      setVoiceTalk(false);
       stopReading();
       return;
     }
@@ -299,6 +331,7 @@ function onVoicePart(text: string) {
   }
   const voice: Voice = { text };
   partReading = { voice, reading: null };
+  startVoiceTalk();
   if (!useCloudVoice()) return;
   if (pendingSave.resumed || pendingSave.stopping || webBar?.isListening()) return;
   stopReading();
@@ -333,6 +366,7 @@ function onVoice(text: string) {
     reading.finish();
     return;
   }
+  if (!partReading) startVoiceTalk();
   currentVoice = { text };
   // Not into the web mic while it listens.
   if (!pendingSave.resumed && !pendingSave.stopping && !webBar?.isListening()) {
@@ -343,6 +377,8 @@ function onVoice(text: string) {
 }
 
 async function stopAnswer() {
+  // A settings preview alone does not end the voice conversation.
+  if (answering || readingVoice) setVoiceTalk(false);
   stopReading();
   const save = pendingSave;
   if (!answering || !save || save.stopping) return;
@@ -491,14 +527,17 @@ function transcriptToContextText(turns: Turn[]): string {
 
 function buildProviderText(text: string, ctxKey: string): string {
   const unseen = transcript.slice(seenCounts[ctxKey] ?? 0);
-  if (unseen.length === 0) return text;
+  // For the model only: never in the question shown or saved.
+  const marker = voiceTalk ? "\n\n<popsearch-spoken/>" : "";
+  if (unseen.length === 0) return text + marker;
   return (
     "다음은 이전 대화 기록입니다. 이 맥락을 이어서 마지막 질문에 답하세요.\n\n" +
     "<previous_conversation>\n" +
     transcriptToContextText(unseen) +
     "\n</previous_conversation>\n\n" +
     "질문: " +
-    text
+    text +
+    marker
   );
 }
 
@@ -755,7 +794,10 @@ const historyPanel = initHistoryPanel({
     input.setSelectionRange(n, n);
   },
   onDeleted: (id) => {
-    if (conversationId === id) conversationId = null;
+    if (conversationId === id) {
+      conversationId = null;
+      setVoiceTalk(false);
+    }
   },
 });
 document.getElementById("settings-btn")!.addEventListener("click", () => {
@@ -1230,6 +1272,7 @@ function showResumed({ conversation, seen, running }: ResumeReply) {
     renderMessages(results, conversation);
     transcript = conversationTurns(conversation);
     conversationId = conversation.id;
+    if (IS_WEB && storedVoiceTalk() === String(conversation.id)) setVoiceTalk(true);
   }
   seenCounts = { ...seen };
   // Web search follows the conversation's last question.
@@ -1448,10 +1491,14 @@ async function onDone(sources: Source[] = [], modelId?: string | null, savedId?:
     const epoch = convEpoch;
     if (savedId !== undefined) {
       conversationId = savedId;
+      if (voiceTalk) setVoiceTalk(true);
     } else {
       try {
         const id = await addToHistory(save, currentRaw, sources, modelId);
-        if (epoch === convEpoch) conversationId = id;
+        if (epoch === convEpoch) {
+          conversationId = id;
+          if (voiceTalk) setVoiceTalk(true);
+        }
       } catch (_) {
         // history is best-effort; do not block the conversation
       }
@@ -1632,6 +1679,7 @@ async function resetAll() {
     webBar?.abortListening();
     saving = saveInterrupted();
   }
+  setVoiceTalk(false);
   stopReading();
   showStatus(null);
   cancelPendingRender();
@@ -1658,6 +1706,7 @@ async function resetAll() {
 }
 
 async function continueFrom(conv: ConversationDetail) {
+  setVoiceTalk(false);
   stopReading();
   cancelPendingRender();
   convEpoch++;
@@ -1943,7 +1992,10 @@ window.addEventListener("keydown", async (e) => {
     }
     // Only the reading stops: the window and the conversation stay.
     if (isReading()) {
-      if (!composing) stopReading();
+      if (!composing) {
+        if (readingVoice) setVoiceTalk(false);
+        stopReading();
+      }
       return;
     }
     if (performance.now() - answerEndedAt < ANSWER_END_GUARD_MS) return;
@@ -2017,6 +2069,7 @@ if (IS_WEB) {
     stopAnswer,
     reading: isReading,
     stopReading,
+    voiceTalk: () => voiceTalk,
     hasMicDevice: () => micDevicePresent,
     addFiles,
     autoGrow,

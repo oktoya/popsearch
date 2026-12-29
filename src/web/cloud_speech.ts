@@ -166,6 +166,7 @@ export function initVoiceSetting(stopReading: () => void, changed: () => void) {
   const preview = initPreview(stopReading, changed);
   select.addEventListener("change", () => {
     setVoiceChoice(select.value);
+    markNote();
     preview.clear();
     warmCloudSpeech();
   });
@@ -176,7 +177,13 @@ export function initVoiceSetting(stopReading: () => void, changed: () => void) {
   row.append(label, controls);
   const note = document.createElement("div");
   note.className = "setting-msg setting-note web-hidden";
-  note.textContent = "시스템이 아니면 읽을 글이 그 회사(Microsoft·Google)로 전송됩니다";
+  // Where the text goes, shown only while a cloud voice is in use.
+  function markNote() {
+    const voice = offered.find((own) => own.id === voiceChoice());
+    const company = voice?.service === "Azure" ? "Microsoft" : "Google";
+    note.textContent = voice ? `음성 생성을 위해 글이 ${company}로 전송됩니다` : "";
+    note.classList.toggle("web-hidden", !voice);
+  }
   const rateRow = document.createElement("div");
   rateRow.className = "setting-row web-reading-row";
   rateRow.classList.toggle("web-hidden", !speechOutputSupported());
@@ -209,7 +216,7 @@ export function initVoiceSetting(stopReading: () => void, changed: () => void) {
       select.value = cloudVoiceChoice() ?? SYSTEM;
       const none = offered.length === 0;
       row.classList.toggle("web-hidden", none);
-      note.classList.toggle("web-hidden", none);
+      markNote();
       rateRow.classList.toggle("web-hidden", none && !speechOutputSupported());
     })
     .catch(() => {});
