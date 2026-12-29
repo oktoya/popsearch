@@ -12,7 +12,6 @@ import { IS_WEB } from "./platform";
 import { initWeb, type WebBar } from "./web/init";
 import { cancelEndChime, playEndChime, unlockChime } from "./web/chime";
 import { keepAudio, letAudioGo } from "./web/audio";
-import { logMic, markReadingEnd } from "./web/voice_trial";
 import {
   cloudVoiceChosen,
   isCloudSpeaking,
@@ -252,7 +251,6 @@ function stopReading() {
   readingVoice = null;
   // A stopped reading has no chime.
   chimeVoice = null;
-  if (IS_WEB) markReadingEnd();
   // The web's stop ends both voices.
   if (IS_WEB) stopCloudSpeech();
   else stopSpeaking();
@@ -291,22 +289,18 @@ function readingEnded(voice: Voice, started: boolean) {
   readingVoice = null;
   // As after an answer: an Escape meant to stop the reading is ignored.
   answerEndedAt = performance.now();
-  if (IS_WEB) markReadingEnd();
   markListenButton(voice);
   webBar?.refresh();
   if (chimeVoice === voice) {
     chimeVoice = null;
     chimeAfterReading(started);
-  } else if (voiceTalk) logMic("안 켬: 말로 물은 답의 자동 읽기가 아님");
+  }
 }
 
 // In a voice conversation the mic is turned on instead, and its ready chime is the one heard.
 // Dropped, not postponed, while the mic listens: it would mix into it.
 function chimeAfterReading(started: boolean) {
-  if (!started || webBar?.isListening()) {
-    if (voiceTalk) logMic(`안 켬: ${started ? "듣는 중" : "읽기 소리 없음"}`);
-    return;
-  }
+  if (!started || webBar?.isListening()) return;
   if (voiceTalk && webBar?.listenAgain()) return;
   playEndChime();
 }

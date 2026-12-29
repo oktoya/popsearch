@@ -11,14 +11,12 @@ import { initPaste } from "./paste";
 import { endsWithReadRequest } from "./read_request";
 import {
   abortSpeech,
-  type SpeechCallbacks,
   speechSupported,
   startSpeech,
   stopSpeech,
 } from "./speech";
 import { initSwipe } from "./swipe";
 import { initUpdate } from "./update";
-import { initVoiceTrial, logMic } from "./voice_trial";
 
 export interface WebActions {
   settingsReady: Promise<unknown>;
@@ -328,7 +326,7 @@ function initVoiceSlot(
     if (byTap) unlockChime();
     const before = input.value;
     const separator = before === "" || /\s$/.test(before) ? "" : " ";
-    const callbacks: SpeechCallbacks = {
+    const started = startSpeech({
       onReady: markReady,
       onText: (text) => {
         // For a browser that never reports the start of the sound.
@@ -348,8 +346,8 @@ function initVoiceSlot(
         setListening(false);
         if (SPEECH_ERRORS[code]) actions.showError(SPEECH_ERRORS[code]);
       },
-    };
-    if (startSpeech(callbacks, byTap)) setListening(true);
+    });
+    if (started) setListening(true);
   }
 
   function otherPageShown() {
@@ -366,27 +364,12 @@ function initVoiceSlot(
     startListening(false);
   }
 
-  // Why the mic is not to be turned on after a reading, or null.
-  function whyNotAgain() {
-    if (listening) return "듣는 중";
-    if (!supported) return "인식 미지원";
-    if (!actions.hasMicDevice()) return "마이크 없음";
-    if (input.disabled) return "입력창 비활성";
-    if (input.value.trim() !== "") return "입력창에 글";
-    if (document.hidden) return "가려짐";
-    if (otherPageShown()) return "다른 화면";
-    return null;
-  }
-
   // The mic after a reading of a voice conversation: it does not get in the way of anything.
   function listenAgain() {
-    const why = whyNotAgain();
-    if (why) {
-      logMic(`안 켬: ${why}`);
-      return false;
-    }
+    if (listening || !supported || !actions.hasMicDevice()) return false;
+    if (input.disabled || input.value.trim() !== "") return false;
+    if (document.hidden || otherPageShown()) return false;
     startListening(false);
-    if (!listening) logMic("안 켬: 시작 실패");
     return listening;
   }
 
@@ -520,7 +503,6 @@ export function initWeb(actions: WebActions): WebBar {
   initAutoMicSetting();
   // The bar exists by the time the preview is tapped.
   initVoiceSetting(actions.stopReading, () => bar.refresh());
-  initVoiceTrial(speechSupported());
   // A hidden or left page does not keep the audio, unless it is still reading.
   const letGo = () => {
     if (!actions.reading()) letAudioGo();
