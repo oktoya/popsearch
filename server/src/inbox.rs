@@ -28,6 +28,7 @@ const MAX_OFFICE_BYTES: usize = 25 * 1024 * 1024;
 const MAX_TEXT_CHARS: usize = 100_000;
 
 const FILENAME_HEADER: &str = "x-popsearch-filename";
+const PAGE_URL_HEADER: &str = "x-popsearch-url";
 
 const BAD_REQUEST: &str = "요청이 너무 크거나 읽을 수 없습니다.";
 const EMPTY: &str = "보낼 내용이 없습니다.";
@@ -427,10 +428,23 @@ fn page_url(html: &str) -> Option<String> {
         .or_else(|| find("<meta", "name", "twitter:url", "content"))
 }
 
+/// The page address the sender names, which may list several: the first http(s) one.
+/// Read as bytes, since Shortcuts may send raw UTF-8.
+fn header_url(headers: &HeaderMap) -> Option<String> {
+    let value = std::str::from_utf8(headers.get(PAGE_URL_HEADER)?.as_bytes()).ok()?;
+    value.split_whitespace().find(|v| is_single_url(v)).map(str::to_string)
+}
+
 /// A shared page stands for its address, which is not fetched; its HTML is never kept.
-fn page_link(content_type: &str, data: &[u8]) -> Result<Option<Parsed>, Cow<'static, str>> {
+/// The sender's address wins over the one the page gives.
+fn page_link(
+    content_type: &str,
+    data: &[u8],
+    sent: Option<&str>,
+) -> Result<Option<Parsed>, Cow<'static, str>> {
     // The address is ASCII, so a page in another encoding gives it too.
-    match page_url(&String::from_utf8_lossy(data)) {
+    let url = sent.map(str::to_string).or_else(|| page_url(&String::from_utf8_lossy(data)));
+    match url {
         Some(url) => Ok(text_content(url.as_bytes())?.map(ready)),
         None => {
             let shown_type = shown_type(content_type);
@@ -454,6 +468,7 @@ fn raw_body(
     name: Option<String>,
     content_type: &str,
     data: &[u8],
+    sent_url: Option<&str>,
 ) -> Result<Option<Parsed>, Cow<'static, str>> {
     let essence = essence_of(content_type);
     let extension = name.as_deref().and_then(plain_extension);
@@ -465,7 +480,7 @@ fn raw_body(
         };
     }
     if is_html(content_type, data) {
-        return page_link(content_type, data);
+        return page_link(content_type, data, sent_url);
     }
     let untyped = essence.is_empty() || essence == "application/octet-stream";
     let reads_as_text = untyped
@@ -588,7 +603,10 @@ async fn follow(link: String, allow_private: bool) -> (Kind, Content) {
     }
 }
 
-async fn parse_multipart(request: Request) -> Result<Vec<Parsed>, Cow<'static, str>> {
+async fn parse_multipart(
+    request: Request,
+    sent_url: Option<&str>,
+) -> Result<Vec<Parsed>, Cow<'static, str>> {
     let mut multipart = Multipart::from_request(request, &()).await.map_err(|_| BAD_REQUEST)?;
     let mut parsed = Vec::new();
     while let Some(field) = multipart.next_field().await.map_err(|_| BAD_REQUEST)? {
@@ -607,7 +625,7 @@ async fn parse_multipart(request: Request) -> Result<Vec<Parsed>, Cow<'static, s
                 let content_type = field.content_type().unwrap_or("").to_string();
                 let data = field.bytes().await.map_err(|_| BAD_REQUEST)?;
                 if is_html(&content_type, &data) {
-                    page_link(&content_type, &data)?
+                    page_link(&content_type, &data, sent_url)?
                 } else {
                     text_or_link(&data)?
                 }
@@ -630,8 +648,9 @@ async fn parse(request: Request) -> Result<Vec<Parsed>, Cow<'static, str>> {
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
+    let sent_url = header_url(&headers);
     if essence_of(&content_type) == "multipart/form-data" {
-        return parse_multipart(request).await;
+        return parse_multipart(request, sent_url.as_deref()).await;
     }
     let data = Bytes::from_request(request, &()).await.map_err(|_| BAD_REQUEST)?;
     if data.is_empty() {
@@ -641,7 +660,7 @@ async fn parse(request: Request) -> Result<Vec<Parsed>, Cow<'static, str>> {
         .get(FILENAME_HEADER)
         .map(|v| percent_encoding::percent_decode(v.as_bytes()).decode_utf8_lossy().into_owned())
         .filter(|n| !n.is_empty());
-    Ok(raw_body(name, &content_type, &data)?.into_iter().collect())
+    Ok(raw_body(name, &content_type, &data, sent_url.as_deref())?.into_iter().collect())
 }
 
 fn failure(message: &str) -> Response {
@@ -1148,6 +1167,51 @@ mod tests {
             reply["error"],
             "지원하지 않는 파일 형식입니다 (application/x-webarchive, 확장자 없음)."
         );
+        assert_eq!(app.inbox.count(Instant::now()), 0);
+    }
+
+    #[tokio::test]
+    async fn page_url_header() {
+        let data = Data::new();
+        let (app, url) = serve(&data).await;
+        let request = |content_type: &str, header: &[u8]| {
+            shortcut(&url, Some(content_type)).header(
+                PAGE_URL_HEADER,
+                reqwest::header::HeaderValue::from_bytes(header).unwrap(),
+            )
+        };
+        let bare = "<!DOCTYPE html><html></html>";
+        let titled = r#"<html><meta property="og:url" content="https://og.example/"></html>"#;
+
+        for (body, header, expected) in [
+            (bare, "https://example.com/글?a=%20", "https://example.com/글?a=%20"),
+            (titled, "https://example.com/", "https://example.com/"),
+            (bare, "제목 https://a.example/ https://b.example/", "https://a.example/"),
+            (titled, "ftp://example.com/", "https://og.example/"),
+        ] {
+            let (status, _) = send(request("text/html", header.as_bytes()).body(body)).await;
+            assert_eq!(status, 200, "{header}");
+            assert_eq!(texts(app.inbox.take(Instant::now())), [expected]);
+        }
+
+        let body = format!(
+            "--B\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n{bare}\r\n--B--\r\n"
+        );
+        let multipart = request("multipart/form-data; boundary=B", b"https://example.com/");
+        assert_eq!(send(multipart.body(body)).await.0, 200);
+        assert_eq!(texts(app.inbox.take(Instant::now())), ["https://example.com/"]);
+
+        let image = request("image/png", b"https://example.com/").body("Man");
+        assert_eq!(send(image).await.0, 200);
+        assert_eq!(
+            taken(&app),
+            [json!({ "kind": "file", "name": "공유한 이미지.png", "mediaType": "image/png", "data": "TWFu" })]
+        );
+
+        for header in [&b"not a url"[..], b"https://example.com/\xff"] {
+            let (status, reply) = send(request("text/html", header).body(bare)).await;
+            assert_eq!((status, &reply["error"]), (400, &json!(NO_PAGE_URL)));
+        }
         assert_eq!(app.inbox.count(Instant::now()), 0);
     }
 }
