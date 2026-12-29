@@ -104,6 +104,11 @@ body {
   font-weight: 600;
 }
 
+/* The reading settings (web): one label column, wide enough for the longer label. */
+.web-reading-row .setting-label {
+  min-width: 9em;
+}
+
 #api-key {
   flex: 1;
   min-width: 0;
@@ -122,7 +127,10 @@ body {
   white-space: nowrap;
 }
 
-#api-model-version {
+/* #web-voice and #web-voice-rate (web build) look exactly like the version select. */
+#api-model-version,
+#web-voice,
+#web-voice-rate {
   font-family: inherit;
   color: inherit;
   background: var(--q-bg);
@@ -1132,7 +1140,9 @@ html.web #web-search-btn::after {
 }
 
 html.web #history-search,
-html.web #api-model-version {
+html.web #api-model-version,
+html.web #web-voice,
+html.web #web-voice-rate {
   font-size: 16px;
 }
 

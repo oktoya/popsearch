@@ -28,6 +28,13 @@ pub enum Voice {
 struct Speak {
     text: String,
     voice: Voice,
+    /// Speaking speed, 1.0 being the voice's own.
+    #[serde(default = "normal_rate")]
+    rate: f64,
+}
+
+fn normal_rate() -> f64 {
+    1.0
 }
 
 /// The cloud voice service. Everything specific to Azure is in this `impl`;
@@ -63,11 +70,11 @@ impl Tts {
             .header("User-Agent", "popsearch")
     }
 
-    fn synthesis(&self, http: &reqwest::Client, text: &str, voice: Voice) -> reqwest::RequestBuilder {
+    fn synthesis(&self, http: &reqwest::Client, text: &str, voice: Voice, rate: f64) -> reqwest::RequestBuilder {
         self.request(http, reqwest::Method::POST, "/cognitiveservices/v1")
             .header("Content-Type", "application/ssml+xml")
             .header("X-Microsoft-OutputFormat", "raw-24khz-16bit-mono-pcm")
-            .body(ssml(text, voice))
+            .body(ssml(text, voice, rate))
     }
 
     /// A cheap authenticated request that leaves a connection in the pool.
@@ -141,13 +148,18 @@ fn escape(text: &str) -> String {
     out
 }
 
-fn ssml(text: &str, voice: Voice) -> String {
+fn ssml(text: &str, voice: Voice, rate: f64) -> String {
     let language = language(text);
+    let percent = ((rate - 1.0) * 100.0).round() as i32;
+    let mut content = escape(text);
+    if percent != 0 {
+        content = format!("<prosody rate=\"{percent:+}%\">{content}</prosody>");
+    }
     format!(
         "<speak version=\"1.0\" xmlns=\"http://www.w3.org/2001/10/synthesis\" xml:lang=\"{language}\">\
          <voice name=\"{}\">{}</voice></speak>",
         voice_name(language, voice),
-        escape(text)
+        content
     )
 }
 
@@ -156,13 +168,16 @@ pub async fn speak(State(app): State<Arc<App>>, body: Result<Bytes, BytesRejecti
     let Some(tts) = &app.tts else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    let Some(Speak { text, voice }) = body.ok().and_then(|b| serde_json::from_slice(&b).ok()) else {
+    let Some(Speak { text, voice, rate }) = body.ok().and_then(|b| serde_json::from_slice(&b).ok()) else {
         return error_reply(StatusCode::BAD_REQUEST, "잘못된 요청입니다.");
     };
     if text.trim().is_empty() || text.chars().count() > MAX_CHARS {
         return error_reply(StatusCode::BAD_REQUEST, "읽을 글이 없거나 너무 깁니다.");
     }
-    let upstream = match tts.synthesis(&app.http, &text, voice).send().await {
+    if !(0.5..=2.0).contains(&rate) {
+        return error_reply(StatusCode::BAD_REQUEST, "잘못된 요청입니다.");
+    }
+    let upstream = match tts.synthesis(&app.http, &text, voice, rate).send().await {
         Ok(upstream) if upstream.status() == reqwest::StatusCode::OK => upstream,
         Ok(upstream) => {
             eprintln!("popsearch-server: speech service status {}", upstream.status().as_u16());
@@ -284,6 +299,16 @@ mod tests {
     }
 
     #[test]
+    fn speaking_rate() {
+        for (rate, percent) in [(0.5, "-50%"), (1.1, "+10%"), (1.2, "+20%"), (1.7, "+70%"), (2.0, "+100%")] {
+            let ssml = ssml("a<b", Voice::Male, rate);
+            let expected = format!("\"><prosody rate=\"{percent}\">a&lt;b</prosody></voice>");
+            assert!(ssml.contains(&expected), "{ssml}");
+        }
+        assert!(!ssml("hi", Voice::Male, 1.0).contains("prosody"));
+    }
+
+    #[test]
     fn warm_not_twice_in_a_row() {
         let tts = tts(String::new());
         let start = Instant::now();
@@ -305,7 +330,7 @@ mod tests {
             }),
         );
         let base = serve(mock).await;
-        let response = ask(app(Some(tts(base))), json!({ "text": "가 < 나", "voice": "male" })).await;
+        let response = ask(app(Some(tts(base))), json!({ "text": "가 < 나", "voice": "male", "rate": 1.2 })).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()[header::CONTENT_TYPE], "application/octet-stream");
         let (parts, body) = seen.recv().await.unwrap();
@@ -316,7 +341,7 @@ mod tests {
         assert_eq!(parts.headers["x-microsoft-outputformat"], "raw-24khz-16bit-mono-pcm");
         assert_eq!(parts.headers["user-agent"], "popsearch");
         let body = String::from_utf8(body.to_vec()).unwrap();
-        assert!(body.contains("<voice name=\"ko-KR-HyunsuNeural\">가 &lt; 나</voice>"), "{body}");
+        assert!(body.contains("<voice name=\"ko-KR-HyunsuNeural\"><prosody rate=\"+20%\">가 &lt; 나</prosody></voice>"), "{body}");
         assert!(body.contains("xml:lang=\"ko-KR\""), "{body}");
     }
 
@@ -363,6 +388,10 @@ mod tests {
             json!({ "text": "가".repeat(MAX_CHARS + 1), "voice": "female" }),
             json!({ "text": "hi", "voice": "child" }),
             json!({ "text": "hi" }),
+            json!({ "text": "hi", "voice": "female", "rate": 0.49 }),
+            json!({ "text": "hi", "voice": "female", "rate": 2.01 }),
+            json!({ "text": "hi", "voice": "female", "rate": "1.2" }),
+            json!({ "text": "hi", "voice": "female", "rate": null }),
         ] {
             assert_eq!(ask(app.clone(), body).await.status(), StatusCode::BAD_REQUEST);
         }

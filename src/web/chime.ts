@@ -76,13 +76,9 @@ export function playChime() {
 }
 
 // The chime at the end of a reading. Unlike the ready chime it is tried for a while.
-// `report` is told once how it went, unless it is cancelled.
-export function playEndChime(report: (text: string) => void) {
+export function playEndChime() {
   const audio = audioContext();
-  if (!audio) {
-    report("띠딩 점검: 못 냄 · 소리 장치 없음");
-    return;
-  }
+  if (!audio) return;
   cancelEndChime();
   // Nothing may suspend the context while it tries.
   cancelSuspend();
@@ -91,7 +87,6 @@ export function playEndChime(report: (text: string) => void) {
   endChime = current;
   // As a string: iOS also has "interrupted".
   const state = (): string => audio.state;
-  const firstState = state();
   const startedAt = performance.now();
   // The clock at the previous check.
   let earlier: number | null = null;
@@ -108,11 +103,6 @@ export function playEndChime(report: (text: string) => void) {
     suspendLater();
     if (played) current.timer = window.setTimeout(release, SESSION_HOLD_MS);
     else release();
-    const elapsed = Math.round(performance.now() - startedAt);
-    report(
-      `띠딩 점검: ${played ? "소리 냄" : "못 냄"} · ${elapsed}ms · 처음 ${firstState} · 끝 ${state()}` +
-        (stuck ? " · 시계 멈춤" : ""),
-    );
   }
 
   function attempt() {
@@ -147,28 +137,4 @@ export function playEndChime(report: (text: string) => void) {
   }
 
   attempt();
-}
-
-// Temporary: the end chime on iOS (orders/20261229-2300)
-// A new reading starts the line over.
-export function clearChimeCheck() {
-  document.getElementById("chime-check")?.remove();
-}
-
-// Temporary: the end chime on iOS (orders/20261229-2300)
-// Lines of the same reading are added below each other.
-export function showChimeCheck(text: string) {
-  let line = document.getElementById("chime-check");
-  if (!line) {
-    const created = document.createElement("div");
-    created.id = "chime-check";
-    created.style.cssText =
-      "position:fixed;top:calc(env(safe-area-inset-top) + 4px);left:8px;right:8px;z-index:10;" +
-      "padding:6px 10px;border-radius:6px;background:#333;color:#fff;font-size:13px;text-align:center;" +
-      "white-space:pre-line";
-    created.addEventListener("click", () => created.remove());
-    document.body.appendChild(created);
-    line = created;
-  }
-  line.textContent = line.textContent ? `${line.textContent}\n${text}` : text;
 }

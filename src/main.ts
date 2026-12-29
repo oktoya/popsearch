@@ -10,14 +10,7 @@ import { normalizeFences, modelDisplayName } from "./export";
 import { initHistoryPanel, type ConversationDetail } from "./history";
 import { IS_WEB } from "./platform";
 import { initWeb, type WebBar } from "./web/init";
-// showChimeCheck is temporary: the end chime on iOS (orders/20261229-2300)
-import {
-  cancelEndChime,
-  clearChimeCheck,
-  playEndChime,
-  showChimeCheck,
-  unlockChime,
-} from "./web/chime";
+import { cancelEndChime, playEndChime, unlockChime } from "./web/chime";
 import {
   cloudVoiceChosen,
   isCloudSpeaking,
@@ -238,11 +231,10 @@ function isReading(): boolean {
 function readVoice(voice: Voice) {
   if (!canReadAloud()) return;
   stopReading();
-  // Temporary: voice timing (orders/20261229-2330)
-  if (IS_WEB) clearChimeCheck();
   readingVoice = voice;
   markListenButton(voice);
-  const read = IS_WEB && useCloudVoice() ? speakCloud : speak;
+  // On the web speakCloud also reads with the system voice, at the chosen speed.
+  const read = IS_WEB ? speakCloud : speak;
   read(voice.text, (started) => {
     if (readingVoice !== voice) return;
     readingVoice = null;
@@ -260,10 +252,7 @@ function readVoice(voice: Voice) {
 
 // Dropped, not postponed, while the mic listens: it would mix into it.
 function chimeAfterReading(started: boolean) {
-  // Temporary: the end chime on iOS (orders/20261229-2300)
-  if (!started) showChimeCheck("띠딩 점검: 읽기 시작 신호 없음");
-  else if (webBar?.isListening()) showChimeCheck("띠딩 점검: 마이크가 켜져 있음");
-  else playEndChime(showChimeCheck);
+  if (started && !webBar?.isListening()) playEndChime();
 }
 
 function addListenButton(actions: HTMLElement, voice: Voice) {

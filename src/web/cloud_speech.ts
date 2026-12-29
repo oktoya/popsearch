@@ -1,9 +1,8 @@
-// Web only: reading aloud with the server's cloud voice (POST /api/tts), played as it arrives.
+// Web only: reading aloud with the server's cloud voice (POST /api/tts), played as it arrives,
+// and the reading settings (voice and speed).
 import { CLIENT_HEADER, CLIENT_ID } from "../platform";
-import { speak, stopSpeaking } from "../speak";
+import { speak, speechOutputSupported, stopSpeaking } from "../speak";
 import { audioContext, holdAudio, setSessionType, unlockAudio } from "./audio";
-// Temporary: voice timing (orders/20261229-2330)
-import { showChimeCheck } from "./chime";
 import { invoke } from "./core";
 
 // What the server sends: 16-bit little-endian mono PCM.
@@ -18,9 +17,13 @@ const TICK_MS = 50;
 
 const VOICE_KEY = "popsearch.voice";
 type VoiceChoice = "system" | "female" | "male";
+const RATE_KEY = "popsearch.voice-rate";
+const RATES = [1.0, 1.1, 1.2, 1.3, 1.5, 1.7];
+const DEFAULT_RATE = 1.2;
 
 // Used without storage.
 let choice: VoiceChoice = "system";
+let rate = DEFAULT_RATE;
 // Whether the server offers the cloud voice.
 let offered = false;
 
@@ -43,6 +46,25 @@ function setVoiceChoice(value: VoiceChoice) {
   }
 }
 
+function rateChoice(): number {
+  try {
+    const saved = localStorage.getItem(RATE_KEY);
+    if (saved !== null) rate = RATES.includes(Number(saved)) ? Number(saved) : DEFAULT_RATE;
+  } catch {
+    // No storage: this page's own memory.
+  }
+  return rate;
+}
+
+function setRateChoice(value: number) {
+  rate = value;
+  try {
+    localStorage.setItem(RATE_KEY, String(value));
+  } catch {
+    // As above.
+  }
+}
+
 // The voice the next reading uses, or null for the system voice.
 function cloudVoiceChoice(): "female" | "male" | null {
   const value = voiceChoice();
@@ -53,10 +75,11 @@ export function cloudVoiceChosen(): boolean {
   return cloudVoiceChoice() !== null;
 }
 
-// The settings row; shown once the server says it offers the voice.
+// The settings rows. The voice is shown once the server says it offers it, the speed
+// whenever reading aloud is possible.
 export function initVoiceSetting() {
   const row = document.createElement("div");
-  row.className = "setting-row web-hidden";
+  row.className = "setting-row web-reading-row web-hidden";
   const label = document.createElement("label");
   label.className = "setting-label";
   label.htmlFor = "web-voice";
@@ -72,13 +95,29 @@ export function initVoiceSetting() {
   const note = document.createElement("div");
   note.className = "setting-msg setting-note web-hidden";
   note.textContent = "시스템이 아니면 읽을 글이 Microsoft Azure로 전송됩니다";
-  document.getElementById("settings")!.append(row, note);
+  const rateRow = document.createElement("div");
+  rateRow.className = "setting-row web-reading-row";
+  rateRow.classList.toggle("web-hidden", !speechOutputSupported());
+  const rateLabel = document.createElement("label");
+  rateLabel.className = "setting-label";
+  rateLabel.htmlFor = "web-voice-rate";
+  rateLabel.textContent = "읽는 속도";
+  const rateSelect = document.createElement("select");
+  rateSelect.id = "web-voice-rate";
+  for (const value of RATES) {
+    rateSelect.add(new Option(`${value.toFixed(1)}배`, String(value)));
+  }
+  rateSelect.value = String(rateChoice());
+  rateSelect.addEventListener("change", () => setRateChoice(Number(rateSelect.value)));
+  rateRow.append(rateLabel, rateSelect);
+  document.getElementById("settings")!.append(row, note, rateRow);
 
   invoke<boolean>("tts_available")
     .then((available) => {
       offered = available === true;
       row.classList.toggle("web-hidden", !offered);
       note.classList.toggle("web-hidden", !offered);
+      rateRow.classList.toggle("web-hidden", !offered && !speechOutputSupported());
     })
     .catch(() => {});
 
@@ -136,8 +175,9 @@ function close(ended: Session) {
 export function speakCloud(text: string, onEnd: (started: boolean) => void) {
   stopCloudSpeech();
   const voice = cloudVoiceChoice();
+  const rate = rateChoice();
   if (!voice) {
-    speak(text, onEnd);
+    speak(text, onEnd, rate);
     return;
   }
   const calledAt = performance.now();
@@ -162,16 +202,11 @@ export function speakCloud(text: string, onEnd: (started: boolean) => void) {
   // When the scheduled sound ends, on the context's clock.
   let nextTime = 0;
   const clockAtCall = audio?.currentTime ?? 0;
-  let responseMs: number | null = null;
 
-  const elapsed = () => Math.round(performance.now() - calledAt);
-
-  function fallBack(reason: string) {
+  function fallBack() {
     if (session !== current || current.started) return;
     close(current);
-    // Temporary: voice timing (orders/20261229-2330)
-    showChimeCheck(`음성 점검: 시스템 음성으로 바꿈 · ${reason}`);
-    speak(text, onEnd);
+    speak(text, onEnd, rate);
   }
 
   function end() {
@@ -210,17 +245,12 @@ export function speakCloud(text: string, onEnd: (started: boolean) => void) {
       for (const samples of pending) schedule(audio, samples);
     } catch {
       if (current.started) end();
-      else fallBack("재생 오류");
+      else fallBack();
       return;
     }
     pending = [];
     pendingSamples = 0;
-    if (!current.started) {
-      current.started = true;
-      // Temporary: voice timing (orders/20261229-2330)
-      const firstSound = elapsed() + Math.round(LEAD_S * 1000);
-      showChimeCheck(`음성 점검: 첫 소리 ${firstSound}ms (서버 응답 ${responseMs}ms)`);
-    }
+    current.started = true;
     if (complete && audio.currentTime >= nextTime) end();
   }
 
@@ -228,13 +258,12 @@ export function speakCloud(text: string, onEnd: (started: boolean) => void) {
     const response = await fetch("/api/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json", [CLIENT_HEADER]: CLIENT_ID },
-      body: JSON.stringify({ text, voice }),
+      body: JSON.stringify({ text, voice, rate }),
       redirect: "manual",
       signal: current.abort.signal,
     });
-    responseMs = elapsed();
     if (!response.ok || !response.body) {
-      fallBack(`서버 응답 ${response.status}`);
+      fallBack();
       return;
     }
     const reader = response.body.getReader();
@@ -260,17 +289,17 @@ export function speakCloud(text: string, onEnd: (started: boolean) => void) {
       pump();
     }
     complete = true;
-    if (!current.started && pendingSamples === 0) fallBack("데이터 없음");
+    if (!current.started && pendingSamples === 0) fallBack();
     else pump();
   }
 
   if (!audio) {
-    fallBack("소리 장치 없음");
+    fallBack();
     return;
   }
   current.timer = window.setInterval(() => {
     if (!current.started && performance.now() - calledAt >= START_LIMIT_MS) {
-      fallBack(`시간 초과 · 소리 장치 ${audio.state}`);
+      fallBack();
       return;
     }
     // The promise is not waited for: on iOS it may stay pending.
@@ -280,7 +309,7 @@ export function speakCloud(text: string, onEnd: (started: boolean) => void) {
   load().catch(() => {
     if (session !== current) return;
     if (!current.started) {
-      fallBack("요청 실패");
+      fallBack();
       return;
     }
     // Sound has started: what is buffered is still read.

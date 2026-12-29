@@ -54,7 +54,7 @@ function end(ended: Session, cancel: boolean) {
 }
 
 // onEnd is told whether any utterance really started.
-export function speak(text: string, onEnd: (started: boolean) => void) {
+export function speak(text: string, onEnd: (started: boolean) => void, rate = 1) {
   stopSpeaking();
   const parts = sentences(text);
   if (!speechOutputSupported() || parts.length === 0) {
@@ -74,6 +74,7 @@ export function speak(text: string, onEnd: (started: boolean) => void) {
     for (const part of parts) {
       const utterance = new SpeechSynthesisUtterance(part);
       utterance.lang = lang;
+      utterance.rate = rate;
       utterance.onstart = markStarted;
       utterance.onboundary = markStarted;
       utterance.onend = markStarted;
