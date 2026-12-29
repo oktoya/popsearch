@@ -8,7 +8,7 @@
 - macOS 지원 (Apple Silicon 맥 전용. 소스에서 빌드하거나 빌드한 앱을 복사해 씁니다 — [아래](#macos에서-빌드하기) 참고)
 - [Tauri 2](https://tauri.app) 기반이라 가볍습니다 (설치 파일 약 3MB)
 
-아이폰 동작 버튼으로도 쓸 수 있습니다. NAS 같은 내 서버에서 Docker로 웹 버전을 돌리고 Cloudflare Tunnel + Access로 본인만 접속하는 방식이며, 설치 방법은 [docs/iphone.md](docs/iphone.md)에 있습니다. 설치한 뒤에는 웹 설정의 **업데이트** 버튼 하나로 새 버전이 적용됩니다(같은 문서 6장).
+아이폰 동작 버튼으로도 쓸 수 있습니다. NAS 같은 내 서버에서 Docker로 웹 버전을 돌리고 Cloudflare Tunnel + Access로 본인만 접속하는 방식이며, 말로 묻고 소리로 들으며 대화할 수도 있습니다. 설치 방법은 [docs/iphone.md](docs/iphone.md)에 있습니다. 설치한 뒤에는 웹 설정의 **업데이트** 버튼 하나로 새 버전이 적용됩니다(같은 문서 6장).
 
 ## 화면
 
@@ -40,6 +40,8 @@
   - `.doc` `.xls` `.hwp` 같은 예전 형식은 지원하지 않습니다.
 - **음성 입력**: 입력창 오른쪽의 마이크 버튼(<picture><source media="(prefers-color-scheme: dark)" srcset="docs/images/mic-dark.svg"><img src="docs/images/mic-light.svg" height="18" alt="마이크 버튼" align="absmiddle"></picture>)으로 음성 입력(Windows `Win+H` / macOS 받아쓰기 사용, 마이크가 있을 때만 표시). macOS는 받아쓰기 단축키(키보드의 마이크 키 또는 `Control` 두 번 — 시스템 설정 → 키보드 → 받아쓰기에서 변경)로도 켤 수 있습니다.
 - **말로 읽어주기**: 질문에 "말로 설명해줘", "읽어줘", "소리로 들려줘"처럼 듣고 싶다는 말을 넣으면, 답은 평소대로 보여 주고 따로 다듬은 몇 문장을 소리로 읽어 줍니다. `■`(웹)나 `Esc`로 멈추고, 답 아래 `🔊 듣기`로 다시 듣습니다.
+  - **음성 대화**(웹 버전): 마이크로 물어 답을 소리로 들으면 그 뒤로는 "말로 읽어줘" 없이도 읽어 주고, 다 읽으면 마이크가 저절로 켜져 말로만 이어 갈 수 있습니다.
+  - **자연스러운 음성**(웹 버전, 선택): 시스템 음성 대신 Microsoft Azure나 Google Cloud의 목소리를 고를 수 있습니다. 키를 만들고 넣는 방법은 [docs/iphone.md](docs/iphone.md) 5-8에 있습니다.
 - **선택한 텍스트 가져오기**: 다른 앱에서 글을 선택한 채 단축키를 누르면 그 글이 입력창에 들어갑니다. 글과 그림을 함께 선택하면 그림도 첨부됩니다. ([아래 주의 사항](#선택한-텍스트-가져오기에-대해) 참고)
 - **로그인 시 자동 실행** (설정에서 끌 수 있음)
 
@@ -122,6 +124,7 @@
 | API 키 | Windows 자격 증명 관리자 (`PopSearch` 항목), macOS는 키체인. 파일로 저장하지 않습니다 |
 
 - 질문, 첨부 파일, 이어서 묻기용 이전 대화는 선택한 방식에 따라 Anthropic으로 전송됩니다. CLI 방식은 Claude Code를 거치고, API 방식은 Anthropic API로 바로 갑니다.
+- 말로 읽어주기는 기본으로 기기의 시스템 음성을 씁니다. 웹 버전에서 Azure나 Google 목소리를 고르면 소리로 읽을 글이 Microsoft나 Google로 전송됩니다.
 - 히스토리에는 이미지 축소본과 첨부 파일 이름만 저장되고, 파일 내용은 저장되지 않습니다.
 - 앱을 지워도 위 데이터는 남습니다. 완전히 지우려면 `%APPDATA%\com.popsearch.app` 폴더와 자격 증명 관리자의 `PopSearch` 항목을 삭제하세요. macOS는 `~/Library/Application Support/com.popsearch.app` 폴더, 키체인 접근의 `PopSearch` 항목, 자동 실행 항목 `~/Library/LaunchAgents/PopSearch.plist`를 삭제하세요.
 
