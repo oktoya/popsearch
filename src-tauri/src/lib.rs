@@ -277,6 +277,11 @@ fn ask(
 }
 
 #[tauri::command]
+fn stop_answer(app: AppHandle, manager: tauri::State<provider_cli::Manager>) {
+    manager.stop(&app);
+}
+
+#[tauri::command]
 async fn extract_office(name: String, data: String) -> Result<String, String> {
     let bytes = office::decode_base64(&data)
         .ok_or_else(|| format!("파일을 읽을 수 없습니다: {}", name))?;
@@ -389,6 +394,7 @@ pub fn run() {
             set_suppress_hide,
             dictation::start_dictation,
             ask,
+            stop_answer,
             extract_office,
             new_conversation,
             reset_cli_sessions,

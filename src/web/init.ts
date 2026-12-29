@@ -28,6 +28,7 @@ export interface WebActions {
   hasAttachments: () => boolean;
   // Whether an answer is in progress; nothing can be sent meanwhile.
   answering: () => boolean;
+  stopAnswer: () => void;
   hasMicDevice: () => boolean;
   addFiles: (files: File[]) => void;
   autoGrow: () => void;
@@ -59,6 +60,9 @@ const SEND_SHAPES: Shape[] = [
   ["path", { d: "M19 5v6a3 3 0 0 1-3 3H6" }],
   ["path", { d: "M10 10l-4 4 4 4" }],
 ];
+const STOP_SHAPES: Shape[] = [
+  ["rect", { x: "6", y: "6", width: "12", height: "12", rx: "1", fill: "currentColor" }],
+];
 const CAMERA_SHAPES: Shape[] = [
   ["path", { d: "M3 9a2 2 0 0 1 2-2h2.5L9 4.5h6L16.5 7H19a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z" }],
   ["circle", { cx: "12", cy: "13", r: "3.5" }],
@@ -79,6 +83,8 @@ const GLOBE_SHAPES: Shape[] = [
 ];
 
 const MAX_QUESTION_CHARS = 8000;
+// Just after an answer ends, a tap meant to stop it must not send.
+const ANSWER_END_GUARD_MS = 500;
 const FRAGMENT_MODELS: Record<string, ModelKey> = { h: "haiku", s: "sonnet", o: "opus" };
 
 // Decodes what it can; malformed sequences stay as they are, "+" stays "+".
@@ -154,13 +160,39 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
   let listening = false;
   // Whether the listening session hears already.
   let ready = false;
+  // Whether the send button is the stop button now, and when it last stopped being one.
+  let stopShown = false;
+  let answerEndedAt = -Infinity;
+  const justAnswered = () => performance.now() - answerEndedAt < ANSWER_END_GUARD_MS;
 
   function refresh() {
     const hasContent = input.value.trim() !== "" || actions.hasAttachments();
     micButton.hidden = !(listening || (supported && actions.hasMicDevice()));
+    const answering = actions.answering();
+    if (answering !== stopShown) {
+      stopShown = answering;
+      if (!answering) answerEndedAt = performance.now();
+      markSendButton();
+    }
     // Disabled, not hidden: nothing appears under a finger about to tap the mic.
-    sendButton.disabled = !hasContent || actions.answering();
+    sendButton.disabled = !answering && !hasContent;
   }
+
+  function markSendButton() {
+    const label = stopShown ? "답변 중지" : "보내기";
+    sendButton.title = label;
+    sendButton.setAttribute("aria-label", label);
+    sendButton.replaceChildren(lineIcon("web-send-icon", stopShown ? STOP_SHAPES : SEND_SHAPES));
+  }
+
+  // Stopping keeps the focus (and the on-screen keyboard) as it is.
+  sendButton.addEventListener("mousedown", (e) => {
+    if (stopShown || justAnswered()) e.preventDefault();
+  });
+  sendButton.addEventListener("click", () => {
+    if (stopShown) actions.stopAnswer();
+    else if (!justAnswered() && !input.disabled) actions.submit();
+  });
 
   function setListening(on: boolean) {
     listening = on;
@@ -355,9 +387,8 @@ export function initWeb(actions: WebActions): WebBar {
   const newButton = barButton("web-new-btn", lineIcon("web-icon", COMPOSE_SHAPES), "새 대화", () => {
     actions.newConversation().then(() => input.focus());
   });
-  const sendButton = barButton("web-send-btn", lineIcon("web-send-icon", SEND_SHAPES), "보내기", () => {
-    if (!input.disabled) actions.submit();
-  });
+  // Its click handler is added by initVoiceSlot.
+  const sendButton = barButton("web-send-btn", lineIcon("web-send-icon", SEND_SHAPES), "보내기", () => {});
 
   // History and settings are reached by swiping and by the page dots.
   const byId = (id: string) => document.getElementById(id)!;

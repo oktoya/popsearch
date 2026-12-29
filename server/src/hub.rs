@@ -201,6 +201,10 @@ impl Hub {
                         seen: turn.record.seen,
                     });
                 }
+                // The session that held the conversation is gone.
+                if payload["sessionLost"] == true {
+                    s.held = None;
+                }
             }
             "popsearch://error" => {
                 // The shutdown saves the running turn.
@@ -294,6 +298,10 @@ impl Hub {
             turn.record.conversation_id = None;
         }
         Ok(())
+    }
+
+    pub fn in_flight(&self) -> bool {
+        self.lock().in_flight
     }
 
     pub fn owner(&self) -> Option<String> {

@@ -2,8 +2,9 @@ use std::collections::HashMap;
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::Duration;
 
 /// What the CLI provider needs from its host app (desktop or web server).
 pub trait Host: Clone + Send + 'static {
@@ -216,11 +217,177 @@ fn effort_for(model: &str) -> &'static str {
     }
 }
 
+const STOPPED_NOTE: &str = "(중단된 답변입니다)";
+
+/// How long a stopped turn may take to end before its session is killed.
+const STOP_TIMEOUT: Duration = Duration::from_secs(2);
+
+/// The fence that `text` leaves open, with its indentation.
+fn open_fence(text: &str) -> Option<&str> {
+    let mut open: Option<(char, usize, &str)> = None;
+    for line in text.lines() {
+        let rest = line.trim_start();
+        let Some(c) = rest.chars().next().filter(|c| *c == '`' || *c == '~') else {
+            continue;
+        };
+        let len = rest.chars().take_while(|x| *x == c).count();
+        match open {
+            None if len >= 3 => {
+                let indent = line.len() - rest.len();
+                open = Some((c, len, &line[..indent + len]));
+            }
+            Some((oc, olen, _)) if c == oc && len >= olen && rest.trim_end().len() == len => {
+                open = None;
+            }
+            _ => {}
+        }
+    }
+    open.map(|(_, _, fence)| fence)
+}
+
+/// What is appended to a stopped answer of which `text` has been shown.
+pub fn stop_note(text: &str) -> String {
+    if text.is_empty() {
+        return STOPPED_NOTE.to_string();
+    }
+    match open_fence(text) {
+        Some(fence) => {
+            let newline = if text.ends_with('\n') { "" } else { "\n" };
+            format!("{newline}{fence}\n\n{STOPPED_NOTE}")
+        }
+        None => format!("\n\n{STOPPED_NOTE}"),
+    }
+}
+
+/// What the reader keeps about the running turn.
+#[derive(Default)]
+struct Output {
+    status_shown: bool,
+    /// Model of the first main assistant message of the turn.
+    model: Option<String>,
+    /// The answer as emitted so far.
+    text: String,
+    /// Chunks that arrived after a stop, needed if the answer finished anyway.
+    held: String,
+}
+
+/// State of a session, shared with its reader and stop threads.
+#[derive(Default)]
+struct Shared {
+    in_flight: AtomicBool,
+    stopping: AtomicBool,
+    killed: AtomicBool,
+    /// Number of the turn last sent.
+    turn: AtomicU64,
+    /// Held while emitting, so that nothing of a turn follows its ending.
+    output: Mutex<Output>,
+}
+
+impl Shared {
+    fn output(&self) -> MutexGuard<'_, Output> {
+        self.output.lock().unwrap_or_else(|e| e.into_inner())
+    }
+}
+
+type Emit<'a> = dyn Fn(&str, serde_json::Value) + 'a;
+
+fn emit_status_null(out: &mut Output, emit: &Emit) {
+    if out.status_shown {
+        out.status_shown = false;
+        emit("popsearch://status", serde_json::json!({ "text": serde_json::Value::Null }));
+    }
+}
+
+/// The ending of a stopped turn. The caller has taken `in_flight`.
+fn end_stopped(out: &mut Output, session_lost: bool, emit: &Emit) {
+    emit_status_null(out, emit);
+    let note = stop_note(&out.text);
+    emit("popsearch://chunk", serde_json::json!({ "text": note }));
+    let mut done = serde_json::json!({ "model": out.model, "stopped": true });
+    if session_lost {
+        done["sessionLost"] = true.into();
+    }
+    emit("popsearch://done", done);
+    *out = Output::default();
+}
+
+fn handle_line(shared: &Shared, line: &str, emit: &Emit) {
+    let Some(event) = parse_line(line) else {
+        return;
+    };
+    let mut out = shared.output();
+    if shared.killed.load(Ordering::SeqCst) {
+        return;
+    }
+    match event {
+        CliEvent::Chunk(text) => {
+            if !shared.in_flight.load(Ordering::SeqCst) {
+                return;
+            }
+            if shared.stopping.load(Ordering::SeqCst) {
+                out.held.push_str(&text);
+                return;
+            }
+            emit_status_null(&mut out, emit);
+            out.text.push_str(&text);
+            emit("popsearch://chunk", serde_json::json!({ "text": text }));
+        }
+        CliEvent::Status(text) => {
+            if !shared.in_flight.load(Ordering::SeqCst) || shared.stopping.load(Ordering::SeqCst) {
+                return;
+            }
+            out.status_shown = text.is_some();
+            emit("popsearch://status", serde_json::json!({ "text": text }));
+        }
+        CliEvent::Model(model) => {
+            out.model.get_or_insert(model);
+        }
+        CliEvent::Done => {
+            if !shared.in_flight.swap(false, Ordering::SeqCst) {
+                return;
+            }
+            shared.stopping.store(false, Ordering::SeqCst);
+            if !out.held.is_empty() {
+                emit_status_null(&mut out, emit);
+                emit("popsearch://chunk", serde_json::json!({ "text": out.held }));
+            }
+            emit("popsearch://done", serde_json::json!({ "model": out.model }));
+            *out = Output::default();
+        }
+        CliEvent::Error(message) => {
+            if !shared.in_flight.swap(false, Ordering::SeqCst) {
+                return;
+            }
+            if shared.stopping.swap(false, Ordering::SeqCst) {
+                end_stopped(&mut out, false, emit);
+            } else {
+                *out = Output::default();
+                emit("popsearch://error", serde_json::json!({ "message": message }));
+            }
+        }
+    }
+}
+
+/// The process has ended.
+fn handle_exit(shared: &Shared, emit: &Emit) {
+    let mut out = shared.output();
+    if !shared.in_flight.swap(false, Ordering::SeqCst) || shared.killed.load(Ordering::SeqCst) {
+        return;
+    }
+    if shared.stopping.swap(false, Ordering::SeqCst) {
+        end_stopped(&mut out, true, emit);
+    } else {
+        emit(
+            "popsearch://error",
+            serde_json::json!({ "message": "CLI 프로세스가 종료되었습니다" }),
+        );
+    }
+}
+
 pub struct CliSession {
     child: Child,
     stdin: Option<ChildStdin>,
-    in_flight: Arc<AtomicBool>,
-    killed: Arc<AtomicBool>,
+    shared: Arc<Shared>,
     exited: Arc<AtomicBool>,
 }
 
@@ -259,8 +426,7 @@ impl CliSession {
         let stdout = child.stdout.take();
         let stderr = child.stderr.take();
 
-        let in_flight = Arc::new(AtomicBool::new(false));
-        let killed = Arc::new(AtomicBool::new(false));
+        let shared = Arc::new(Shared::default());
         let exited = Arc::new(AtomicBool::new(false));
 
         if let Some(stderr) = stderr {
@@ -275,69 +441,16 @@ impl CliSession {
 
         if let Some(stdout) = stdout {
             let app = app.clone();
-            let in_flight = in_flight.clone();
-            let killed = killed.clone();
+            let shared = shared.clone();
             let exited = exited.clone();
             std::thread::spawn(move || {
-                let r = BufReader::new(stdout);
-                let mut status_shown = false;
-                // Model of the first main assistant message of the current turn.
-                let mut turn_model: Option<String> = None;
-                for line in r.lines() {
+                let emit = |event: &str, payload: serde_json::Value| app.emit(event, payload);
+                for line in BufReader::new(stdout).lines() {
                     let Ok(line) = line else { break };
-                    match parse_line(&line) {
-                        Some(CliEvent::Chunk(text)) => {
-                            if killed.load(Ordering::SeqCst) {
-                                continue;
-                            }
-                            if status_shown {
-                                status_shown = false;
-                                app.emit(
-                                    "popsearch://status",
-                                    serde_json::json!({ "text": serde_json::Value::Null }),
-                                );
-                            }
-                            app.emit("popsearch://chunk", serde_json::json!({ "text": text }));
-                        }
-                        Some(CliEvent::Status(text)) => {
-                            if killed.load(Ordering::SeqCst) {
-                                continue;
-                            }
-                            status_shown = text.is_some();
-                            app.emit("popsearch://status", serde_json::json!({ "text": text }));
-                        }
-                        Some(CliEvent::Model(model)) => {
-                            turn_model.get_or_insert(model);
-                        }
-                        Some(CliEvent::Done) => {
-                            status_shown = false;
-                            in_flight.store(false, Ordering::SeqCst);
-                            let model = turn_model.take();
-                            if !killed.load(Ordering::SeqCst) {
-                                app.emit("popsearch://done", serde_json::json!({ "model": model }));
-                            }
-                        }
-                        Some(CliEvent::Error(message)) => {
-                            status_shown = false;
-                            turn_model = None;
-                            in_flight.store(false, Ordering::SeqCst);
-                            if !killed.load(Ordering::SeqCst) {
-                                app.emit(
-                                    "popsearch://error",
-                                    serde_json::json!({ "message": message }),
-                                );
-                            }
-                        }
-                        None => {}
-                    }
+                    handle_line(&shared, &line, &emit);
                 }
                 exited.store(true, Ordering::SeqCst);
-                if in_flight.swap(false, Ordering::SeqCst) && !killed.load(Ordering::SeqCst) {
-                    app.emit(
-                        "popsearch://error",
-                        serde_json::json!({ "message": "CLI 프로세스가 종료되었습니다" }),
-                    );
-                }
+                handle_exit(&shared, &emit);
             });
         } else {
             exited.store(true, Ordering::SeqCst);
@@ -346,8 +459,7 @@ impl CliSession {
         Ok(CliSession {
             child,
             stdin,
-            in_flight,
-            killed,
+            shared,
             exited,
         })
     }
@@ -362,17 +474,31 @@ impl CliSession {
     pub fn send(&mut self, text: &str, attachments: &[AttachmentInput]) -> Result<(), String> {
         let line = build_message_line(text, attachments);
         let stdin = self.stdin.as_mut().ok_or("CLI 입력 파이프가 없습니다")?;
-        self.in_flight.store(true, Ordering::SeqCst);
+        self.shared.stopping.store(false, Ordering::SeqCst);
+        self.shared.turn.fetch_add(1, Ordering::SeqCst);
+        self.shared.in_flight.store(true, Ordering::SeqCst);
         let res = writeln!(stdin, "{line}").and_then(|_| stdin.flush());
         if let Err(e) = res {
-            self.in_flight.store(false, Ordering::SeqCst);
+            self.shared.in_flight.store(false, Ordering::SeqCst);
             return Err(format!("CLI에 질문을 보내지 못했습니다: {e}"));
         }
         Ok(())
     }
 
+    /// Asks the CLI to interrupt the turn in flight.
+    fn interrupt(&mut self) -> std::io::Result<()> {
+        let turn = self.shared.turn.load(Ordering::SeqCst);
+        let line = serde_json::json!({
+            "type": "control_request",
+            "request_id": format!("stop-{turn}"),
+            "request": { "subtype": "interrupt" }
+        });
+        let stdin = self.stdin.as_mut().ok_or(std::io::ErrorKind::BrokenPipe)?;
+        writeln!(stdin, "{line}").and_then(|_| stdin.flush())
+    }
+
     pub fn kill(&mut self) {
-        self.killed.store(true, Ordering::SeqCst);
+        self.shared.killed.store(true, Ordering::SeqCst);
         self.stdin = None;
         let _ = self.child.kill();
         let _ = self.child.wait();
@@ -502,6 +628,31 @@ impl Manager {
         self.spawn_spare_background(app);
     }
 
+    /// Stops the answer in flight, if any. Returns at once; the turn ends with events.
+    pub fn stop<H: Host>(&self, app: &H) {
+        let mut g = self.inner.lock().unwrap();
+        for session in g.current.values_mut() {
+            let shared = session.shared.clone();
+            // Set before the write: the reader must know why the turn ends.
+            if !shared.in_flight.load(Ordering::SeqCst)
+                || shared.stopping.swap(true, Ordering::SeqCst)
+            {
+                continue;
+            }
+            let turn = shared.turn.load(Ordering::SeqCst);
+            let delay = match session.interrupt() {
+                Ok(()) => STOP_TIMEOUT,
+                Err(_) => Duration::ZERO,
+            };
+            let inner = self.inner.clone();
+            let app = app.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(delay);
+                kill_stopped(&inner, &app, &shared, turn);
+            });
+        }
+    }
+
     /// Kill every session and spawn fresh ones (used when the web search setting changes).
     pub fn reset_sessions<H: Host>(&self, app: &H) {
         self.kill_all();
@@ -517,6 +668,32 @@ impl Manager {
             s.kill();
         }
     }
+}
+
+/// Ends a stopped turn by killing its session, unless the turn has ended or the
+/// session is gone.
+fn kill_stopped<H: Host>(inner: &Mutex<Sessions>, app: &H, shared: &Arc<Shared>, turn: u64) {
+    {
+        let mut g = inner.lock().unwrap();
+        let Some(key) = g
+            .current
+            .iter()
+            .find(|(_, s)| Arc::ptr_eq(&s.shared, shared))
+            .map(|(key, _)| *key)
+        else {
+            return;
+        };
+        if shared.turn.load(Ordering::SeqCst) != turn
+            || !shared.in_flight.swap(false, Ordering::SeqCst)
+        {
+            return;
+        }
+        if let Some(mut session) = g.current.remove(&key) {
+            session.kill();
+        }
+    }
+    let emit = |event: &str, payload: serde_json::Value| app.emit(event, payload);
+    end_stopped(&mut shared.output(), true, &emit);
 }
 
 // Detection is done in the frontend (src/main.ts); this mirror is kept in sync and tested.
@@ -691,6 +868,117 @@ pub fn run_login<H: Host>(app: &H) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn flying() -> Shared {
+        let shared = Shared::default();
+        shared.in_flight.store(true, Ordering::SeqCst);
+        shared
+    }
+
+    fn delta(text: &str) -> String {
+        serde_json::json!({
+            "type": "stream_event",
+            "event": { "type": "content_block_delta", "delta": { "type": "text_delta", "text": text } }
+        })
+        .to_string()
+    }
+
+    const SEARCH: &str = r#"{"type":"stream_event","event":{"type":"content_block_start","content_block":{"type":"tool_use","name":"WebSearch"}}}"#;
+    const MODEL: &str = r#"{"type":"stream_event","event":{"type":"message_start","message":{"model":"claude-test"}}}"#;
+    const DONE: &str = r#"{"type":"result","subtype":"success","is_error":false}"#;
+    const INTERRUPTED: &str = r#"{"type":"result","subtype":"error_during_execution","is_error":true}"#;
+
+    /// The events of these lines, and of the process ending if asked. A `None`
+    /// line is the stop.
+    fn run(shared: &Shared, lines: &[Option<&str>], exit: bool) -> Vec<(String, serde_json::Value)> {
+        let events = std::cell::RefCell::new(Vec::new());
+        let emit = |event: &str, payload: serde_json::Value| {
+            let name = event.trim_start_matches("popsearch://").to_string();
+            events.borrow_mut().push((name, payload));
+        };
+        for line in lines {
+            match line {
+                Some(line) => handle_line(shared, line, &emit),
+                None => shared.stopping.store(true, Ordering::SeqCst),
+            }
+        }
+        if exit {
+            handle_exit(shared, &emit);
+        }
+        events.into_inner()
+    }
+
+    fn chunk(text: &str) -> (String, serde_json::Value) {
+        ("chunk".to_string(), serde_json::json!({ "text": text }))
+    }
+
+    fn status(text: Option<&str>) -> (String, serde_json::Value) {
+        ("status".to_string(), serde_json::json!({ "text": text }))
+    }
+
+    fn done(payload: serde_json::Value) -> (String, serde_json::Value) {
+        ("done".to_string(), payload)
+    }
+
+    #[test]
+    fn stopped_turn_ends_with_the_note() {
+        let (a, b) = (delta("one"), delta("late"));
+        let shared = flying();
+        let lines = [Some(MODEL), Some(&a), Some(SEARCH), None, Some(&b), Some(SEARCH), Some(INTERRUPTED), Some(&b)];
+        assert_eq!(
+            run(&shared, &lines, true),
+            [
+                chunk("one"),
+                status(Some("🔎 웹 검색 중…")),
+                status(None),
+                chunk("\n\n(중단된 답변입니다)"),
+                done(serde_json::json!({ "model": "claude-test", "stopped": true })),
+            ]
+        );
+        assert!(!shared.stopping.load(Ordering::SeqCst));
+    }
+
+    #[test]
+    fn finished_before_the_stop_keeps_everything() {
+        let (a, b, c) = (delta("one"), delta("two"), delta("three"));
+        let lines = [Some(a.as_str()), None, Some(&b), Some(&c), Some(DONE)];
+        assert_eq!(
+            run(&flying(), &lines, false),
+            [chunk("one"), chunk("twothree"), done(serde_json::json!({ "model": null }))]
+        );
+    }
+
+    #[test]
+    fn exit_while_stopping_loses_the_session() {
+        assert_eq!(
+            run(&flying(), &[None], true),
+            [
+                chunk("(중단된 답변입니다)"),
+                done(serde_json::json!({ "model": null, "stopped": true, "sessionLost": true })),
+            ]
+        );
+        let events = run(&flying(), &[], true);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].0, "error");
+    }
+
+    #[test]
+    fn killed_session_emits_nothing() {
+        let shared = flying();
+        shared.killed.store(true, Ordering::SeqCst);
+        assert!(run(&shared, &[None, Some(INTERRUPTED)], true).is_empty());
+    }
+
+    #[test]
+    fn stop_note_text() {
+        let note = "(중단된 답변입니다)";
+        assert_eq!(stop_note(""), note);
+        assert_eq!(stop_note("hello"), format!("\n\n{note}"));
+        assert_eq!(stop_note("a\n```rust\nlet x;"), format!("\n```\n\n{note}"));
+        assert_eq!(stop_note("````md\n```\ncode\n```\n"), format!("````\n\n{note}"));
+        assert_eq!(stop_note("```\nx\n```"), format!("\n\n{note}"));
+        assert_eq!(stop_note("  ~~~\nx\n```"), format!("\n  ~~~\n\n{note}"));
+    }
 
     #[test]
     fn auth_error_detection() {

@@ -3,7 +3,7 @@ import { listen } from "@tauri-apps/api/event";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { renderMarkdown, linkifyToNodes } from "./render";
 import { copyAnswer, copyBlock, copyCodeBlock, flashCopied } from "./copy";
-import { askApi, resetConversation, type ModelKey, type Source } from "./provider_api";
+import { askApi, resetConversation, stopApi, type ModelKey, type Source } from "./provider_api";
 import { fileToAttachment, rawImageToAttachment, MAX_ATTACHMENTS, type Attachment } from "./images";
 import { initSettingsPanel, loadSettings, capturingHotkey, type Settings } from "./settings";
 import { normalizeFences, modelDisplayName } from "./export";
@@ -153,6 +153,10 @@ let pendingSave: {
   ctxKey: string;
   // Web only: taken over from another page, so finishing must not focus the input.
   resumed?: boolean;
+  // A stop has been asked for.
+  stopping?: boolean;
+  // Web CLI only: the "ask" request, which a stop must not overtake.
+  asked?: Promise<void>;
 } | null = null;
 
 // An answer is in progress: the input stays usable, only sending waits.
@@ -162,6 +166,29 @@ function setAnswering(on: boolean) {
   answering = on;
   // The web's send button follows it.
   webBar?.refresh();
+}
+
+// Just after an answer ends, an Escape meant to stop it is ignored.
+const ANSWER_END_GUARD_MS = 500;
+let answerEndedAt = -Infinity;
+
+async function stopAnswer() {
+  const save = pendingSave;
+  if (!answering || !save || save.stopping) return;
+  save.stopping = true;
+  if (save.provider === "api") {
+    stopApi();
+    return;
+  }
+  try {
+    if (save.asked) await save.asked;
+    // The turn may have ended meanwhile.
+    if (pendingSave !== save) return;
+    await invoke("stop_answer");
+  } catch (e) {
+    save.stopping = false;
+    showAttachError(String(e));
+  }
 }
 
 // A touch device, where focusing the input opens the on-screen keyboard.
@@ -874,6 +901,7 @@ function enableInput(focus: boolean) {
 
 // At the end of an answer the user may be busy elsewhere: take the focus only from nowhere.
 function finishAnswer(focus: boolean) {
+  answerEndedAt = performance.now();
   const active = document.activeElement;
   enableInput(
     focus &&
@@ -950,7 +978,7 @@ function send(text: string, model: ModelKey, toggleWeb = false) {
             : { kind: "text", text: a.text, name: a.name },
       ),
     };
-    if (IS_WEB) askCliWeb(pendingSave, request);
+    if (IS_WEB) pendingSave.asked = askCliWeb(pendingSave, request);
     else invoke("ask", request);
   }
 }
@@ -1323,8 +1351,15 @@ listen<{ text: string }>("popsearch://chunk", (e) => deliver(() => onChunk(e.pay
 listen<{ text: string | null }>("popsearch://status", (e) =>
   deliver(() => showStatus(e.payload.text)),
 );
-listen<{ model?: string | null; conversationId?: number }>("popsearch://done", (e) =>
-  deliver(() => onDone([], e.payload?.model, e.payload?.conversationId)),
+listen<{ model?: string | null; conversationId?: number; sessionLost?: boolean }>(
+  "popsearch://done",
+  (e) =>
+    deliver(() => {
+      const lostKey = e.payload?.sessionLost ? pendingSave?.ctxKey : undefined;
+      onDone([], e.payload?.model, e.payload?.conversationId);
+      // After onDone has set it: the next question carries the whole conversation.
+      if (lostKey) delete seenCounts[lostKey];
+    }),
 );
 listen<{ message: string }>("popsearch://error", (e) =>
   deliver(() => onError(e.payload.message)),
@@ -1472,7 +1507,8 @@ function submitQuery(toggleWeb: boolean) {
   const text = parsed.text;
   if (text.trim() === "" && attachments.length === 0) return;
   if (answering) {
-    showAttachError("답변이 끝나면 보낼 수 있습니다.");
+    const hint = IS_WEB && coarsePointer() ? "" : " (Esc: 답변 중지)";
+    showAttachError("답변이 끝나면 보낼 수 있습니다." + hint);
     return;
   }
   if (IS_WEB) webBar?.abortListening();
@@ -1695,6 +1731,14 @@ window.addEventListener("keydown", async (e) => {
       return;
     }
     if (e.repeat) return;
+    // During an answer and just after it, a composing Escape does nothing.
+    const composing = e.isComposing || e.keyCode === 229;
+    // Only the answer stops: the window and the conversation stay.
+    if (answering) {
+      if (!composing) stopAnswer();
+      return;
+    }
+    if (performance.now() - answerEndedAt < ANSWER_END_GUARD_MS) return;
     // Hide on keyup so the still-held Escape's keyup does not reach the browser behind.
     escHidePending = true;
     return;
@@ -1762,6 +1806,7 @@ if (IS_WEB) {
     cycleModel,
     hasAttachments: () => attachments.length > 0,
     answering: () => answering,
+    stopAnswer,
     hasMicDevice: () => micDevicePresent,
     addFiles,
     autoGrow,

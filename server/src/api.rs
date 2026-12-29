@@ -224,6 +224,10 @@ fn run(app: &App, client: &str, cmd: &str, value: Value) -> Result<Value, Failur
             app.service.reset_sessions(client);
             Ok(Value::Null)
         }
+        "stop_answer" => {
+            app.service.stop(client);
+            Ok(Value::Null)
+        }
         "resume" => reply(app.service.resume(client)),
         "inbox_take" => {
             let items = app.inbox.take(Instant::now());

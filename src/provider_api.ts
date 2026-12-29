@@ -145,15 +145,71 @@ let conversation: Anthropic.Beta.BetaMessageParam[] = [];
 let systemPrompt: string | null = null;
 
 let generation = 0;
-let currentAbort: AbortController | null = null;
+
+// The answer in progress, from the call of askApi until it ends.
+interface Run {
+  controller: AbortController;
+  userMessage: Anthropic.Beta.BetaMessageParam;
+  handlers: ApiHandlers;
+  // Text received so far.
+  text: string;
+  modelId?: string;
+  // The whole answer has arrived: a stop is too late.
+  completed: boolean;
+  stopped: boolean;
+}
+let currentRun: Run | null = null;
 
 export function resetConversation() {
   conversation = [];
   generation++;
-  if (currentAbort) {
-    currentAbort.abort();
-    currentAbort = null;
+  if (currentRun) {
+    currentRun.controller.abort();
+    currentRun = null;
   }
+}
+
+// The code fence that `text` leaves open, with its indentation (as in provider_cli.rs).
+function openFence(text: string): string | null {
+  let open: { char: string; length: number; fence: string } | null = null;
+  for (const line of text.split("\n")) {
+    const rest = line.trimStart();
+    const marks = /^(`+|~+)/.exec(rest)?.[0];
+    if (!marks) continue;
+    if (!open) {
+      if (marks.length >= 3) {
+        const indent = line.length - rest.length;
+        open = { char: marks[0], length: marks.length, fence: line.slice(0, indent) + marks };
+      }
+    } else if (marks[0] === open.char && marks.length >= open.length && rest.trimEnd() === marks) {
+      open = null;
+    }
+  }
+  return open?.fence ?? null;
+}
+
+// What is appended to a stopped answer of which `text` has been received.
+function stopNote(text: string): string {
+  const note = "(중단된 답변입니다)";
+  if (text === "") return note;
+  const fence = openFence(text);
+  if (fence === null) return `\n\n${note}`;
+  return `${text.endsWith("\n") ? "" : "\n"}${fence}\n\n${note}`;
+}
+
+// Aborts the answer in progress; the turn ends like a finished one.
+export function stopApi() {
+  const run = currentRun;
+  if (!run || run.completed) return;
+  currentRun = null;
+  run.stopped = true;
+  run.controller.abort();
+  const note = stopNote(run.text);
+  conversation.push(run.userMessage);
+  conversation.push({ role: "assistant", content: [{ type: "text", text: run.text + note }] });
+  run.handlers.onStatus?.(null);
+  run.handlers.onChunk(note);
+  run.handlers.onDone([], run.modelId);
 }
 
 async function getSystemPrompt(): Promise<string> {
@@ -210,19 +266,18 @@ export async function askApi(
   handlers: ApiHandlers,
 ) {
   const myGeneration = generation;
+  const controller = new AbortController();
+  const run: Run = {
+    controller,
+    // The content is filled in below, before anything is awaited.
+    userMessage: { role: "user", content: text },
+    handlers,
+    text: "",
+    completed: false,
+    stopped: false,
+  };
+  currentRun = run;
   try {
-    const key = await invoke<string | null>("get_api_key");
-    if (!key) {
-      handlers.onError("API 키가 없습니다. 설정에서 입력하세요.");
-      return;
-    }
-    const system = await getSystemPrompt();
-    // Without any cached list, wait for it; otherwise refresh in the background.
-    const refresh = refreshModels();
-    if (!modelCache) await refresh;
-    if (generation !== myGeneration) return;
-    const client = createClient(key);
-
     let content: string | Anthropic.Beta.BetaContentBlockParam[] = text;
     if (images.length > 0) {
       const blocks: Anthropic.Beta.BetaContentBlockParam[] = [];
@@ -252,12 +307,25 @@ export async function askApi(
       if (text.trim() !== "") blocks.push({ type: "text", text });
       content = blocks;
     }
-    const userMessage: Anthropic.Beta.BetaMessageParam = { role: "user", content };
+    const userMessage = run.userMessage;
+    userMessage.content = content;
+
+    const key = await invoke<string | null>("get_api_key");
+    if (run.stopped) return;
+    if (!key) {
+      handlers.onError("API 키가 없습니다. 설정에서 입력하세요.");
+      return;
+    }
+    const system = await getSystemPrompt();
+    if (run.stopped) return;
+    // Without any cached list, wait for it; otherwise refresh in the background.
+    const refresh = refreshModels();
+    if (!modelCache) await refresh;
+    if (run.stopped || generation !== myGeneration) return;
+    const client = createClient(key);
     const messages = [...conversation, userMessage];
     const effort = model === "haiku" ? "low" : "medium";
 
-    const controller = new AbortController();
-    currentAbort = controller;
     // Every model: beta endpoint with thinking block-binding controls so a changed
     // tools list or model switch drops stale thinking blocks instead of a 400.
     const betas = ["thinking-binding-controls-2026-08-01"];
@@ -293,11 +361,15 @@ export async function askApi(
     }
     let statusShown = false;
     let textStreamed = false;
-    const run = async (request: typeof params) => {
-      const stream = client.beta.messages.stream(request, { signal: controller.signal });
-      for await (const event of stream) {
-        if (generation !== myGeneration) return null;
-        if (
+    const stream = async (request: typeof params) => {
+      const events = client.beta.messages.stream(request, { signal: controller.signal });
+      for await (const event of events) {
+        if (run.stopped || generation !== myGeneration) return null;
+        if (event.type === "message_start") {
+          run.modelId = event.message.model;
+        } else if (event.type === "message_stop") {
+          run.completed = true;
+        } else if (
           event.type === "content_block_start" &&
           event.content_block.type === "server_tool_use" &&
           event.content_block.name === "web_search"
@@ -317,14 +389,16 @@ export async function askApi(
             handlers.onStatus?.(null);
           }
           textStreamed = true;
+          run.text += event.delta.text;
           handlers.onChunk(event.delta.text);
         }
       }
-      return await stream.finalMessage();
+      return await events.finalMessage();
     };
-    const finalMessage = await run(params).catch((error) => {
+    const finalMessage = await stream(params).catch((error) => {
       // A newer model may reject the request format: retry once with the tested ID.
       if (
+        run.stopped ||
         generation !== myGeneration ||
         !(error instanceof Anthropic.BadRequestError) ||
         textStreamed ||
@@ -332,11 +406,11 @@ export async function askApi(
       ) {
         throw error;
       }
-      return run({ ...params, model: KNOWN_GOOD_IDS[model] });
+      return stream({ ...params, model: KNOWN_GOOD_IDS[model] });
     });
     if (!finalMessage) return;
-    if (generation !== myGeneration) return;
-    if (currentAbort === controller) currentAbort = null;
+    if (run.stopped || generation !== myGeneration) return;
+    currentRun = null;
 
     if (finalMessage.stop_reason === "refusal") {
       handlers.onError("요청이 거부되었습니다.");
@@ -359,7 +433,9 @@ export async function askApi(
       finalMessage.model,
     );
   } catch (error) {
-    if (generation !== myGeneration) return;
+    if (run.stopped || generation !== myGeneration) return;
     handlers.onError(errorMessage(error));
+  } finally {
+    if (currentRun === run) currentRun = null;
   }
 }

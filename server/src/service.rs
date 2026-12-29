@@ -11,6 +11,7 @@ use crate::settings::Store;
 /// The CLI sessions, separated so that tests never start `claude`.
 pub trait Cli: Send + Sync {
     fn ask(&self, model: &str, web: bool, text: &str, attachments: &[AttachmentInput]);
+    fn stop(&self);
     fn new_conversation(&self);
     fn reset_sessions(&self);
     fn warm_up(&self);
@@ -45,6 +46,10 @@ struct RealCli {
 impl Cli for RealCli {
     fn ask(&self, model: &str, web: bool, text: &str, attachments: &[AttachmentInput]) {
         self.manager.ask(&self.host, model, web, text, attachments);
+    }
+
+    fn stop(&self) {
+        self.manager.stop(&self.host);
     }
 
     fn new_conversation(&self) {
@@ -167,6 +172,14 @@ impl Service {
         Ok(reset)
     }
 
+    /// Stops the answer in flight, only for the page that owns it.
+    pub fn stop(&self, client: &str) {
+        let _op = self.op();
+        if self.is_owner(client) && self.hub.in_flight() {
+            self.cli.stop();
+        }
+    }
+
     pub fn new_conversation(&self, client: &str) {
         let _op = self.op();
         if self.hub.is_closing() {
@@ -267,6 +280,9 @@ mod tests {
     impl Cli for FakeCli {
         fn ask(&self, _: &str, _: bool, text: &str, _: &[AttachmentInput]) {
             self.log(&format!("ask {text}"));
+        }
+        fn stop(&self) {
+            self.log("stop");
         }
         fn new_conversation(&self) {
             self.log("new");
@@ -532,6 +548,52 @@ mod tests {
         service.shutdown();
         let note = "\n\n(서버가 종료되어 중단된 답변입니다)";
         assert_eq!(saved(&data), [[format!("part{note}")]]);
+    }
+
+    #[test]
+    fn stop_only_for_the_owner_while_running() {
+        let (service, fake, _data) = setup();
+        service.stop("a");
+        assert!(fake.take().is_empty());
+        service.ask("a", true, &q("1")).unwrap();
+        fake.take();
+        service.stop("b");
+        assert!(fake.take().is_empty());
+        service.stop("a");
+        assert_eq!(fake.take(), ["stop"]);
+        done(&service);
+        service.stop("a");
+        assert!(fake.take().is_empty());
+    }
+
+    #[test]
+    fn stopped_turn_is_saved_once() {
+        let (service, _fake, data) = setup();
+        service.ask("a", true, &turn("q", None, haiku(1))).unwrap();
+        chunk(&service, "part");
+        service.stop("a");
+        chunk(&service, "\n\n(중단된 답변입니다)");
+        service.hub.emit("popsearch://done", serde_json::json!({ "model": null, "stopped": true }));
+        service.shutdown();
+        assert_eq!(saved(&data), [["part\n\n(중단된 답변입니다)"]]);
+        assert_eq!(events(&service, "a").len(), 3);
+    }
+
+    #[test]
+    fn lost_session_forgets_what_was_seen() {
+        let (service, _fake, data) = setup();
+        service.ask("a", true, &turn("q", None, haiku(1))).unwrap();
+        done(&service);
+        assert_eq!(resume(&service, "a")["seen"], haiku(1));
+        let id = data.records().current().unwrap().id;
+        service.ask("a", false, &turn("q2", Some(id), haiku(2))).unwrap();
+        chunk(&service, "(중단된 답변입니다)");
+        service.hub.emit(
+            "popsearch://done",
+            serde_json::json!({ "model": null, "stopped": true, "sessionLost": true }),
+        );
+        assert_eq!(saved(&data)[0].len(), 2);
+        assert_eq!(resume(&service, "a")["seen"], serde_json::json!({}));
     }
 
     #[test]
