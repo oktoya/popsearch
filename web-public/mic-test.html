@@ -1,0 +1,369 @@
+<!doctype html>
+<html lang="ko">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<link rel="icon" href="data:,">
+<title>마이크 자동 시작 시험</title>
+<style>
+  :root { color-scheme: light dark; }
+  body { margin: 0; padding: 16px; font: 17px/1.5 system-ui, sans-serif; }
+  h1 { font-size: 20px; margin: 0 0 12px; }
+  ul { list-style: none; margin: 0; padding: 0; }
+  li { padding: 8px 0; border-bottom: 1px solid rgba(128, 128, 128, 0.35); }
+  .label { font-weight: 600; }
+  .detail { display: block; font-size: 14px; opacity: 0.75; overflow-wrap: anywhere; }
+  #prompt { font-size: 22px; font-weight: 700; margin: 16px 0 0; }
+  #transcript { font-size: 28px; margin: 8px 0 0; overflow-wrap: anywhere; }
+  #summary { font-size: 22px; font-weight: 700; margin: 16px 0 0; }
+</style>
+</head>
+<body>
+<h1>마이크 자동 시작 시험</h1>
+<ul id="results"></ul>
+<p id="prompt"></p>
+<p id="transcript"></p>
+<div id="summary"></div>
+<script>
+"use strict";
+(function () {
+  const STEPS = [
+    ["tap", "누르지 않고 열림"],
+    ["mic", "마이크 열기"],
+    ["recognition", "음성 인식 시작"],
+    ["chime", "띠딩 소리"],
+    ["text", "말 받아쓰기"],
+    ["speak", "읽어주기"],
+  ];
+  const MIC_TIMEOUT_MS = 15000;
+  const AUDIO_START_TIMEOUT_MS = 10000;
+  const TEXT_TIMEOUT_MS = 10000;
+  const QUIET_MS = 2000;
+  const STOP_TIMEOUT_MS = 1500;
+  const SPEAK_TIMEOUT_MS = 5000;
+  const CHIME_LIMIT_MS = 300;
+
+  const lines = {};
+  let startedAt = 0;
+  let left = false;
+  let microphone = null;
+  let recognition = null;
+  let context = null;
+  let recognitionEnded = false;
+  let onRecognitionEnd = null;
+  let audioStarted = false;
+  let text = "";
+  let finishing = false;
+  let audioTimer = 0;
+  let textTimer = 0;
+  let quietTimer = 0;
+  let chimeDone = Promise.resolve();
+
+  function byId(id) {
+    return document.getElementById(id);
+  }
+
+  function addLine(key, label) {
+    const item = document.createElement("li");
+    const mark = document.createElement("span");
+    const name = document.createElement("span");
+    const detail = document.createElement("span");
+    mark.textContent = "⏳";
+    name.className = "label";
+    name.textContent = " " + label;
+    detail.className = "detail";
+    item.append(mark, name, detail);
+    byId("results").append(item);
+    lines[key] = { label: label, mark: mark, detail: detail, ok: null };
+  }
+
+  function report(key, ok, detail) {
+    const line = lines[key];
+    line.ok = ok;
+    line.mark.textContent = ok ? "✅" : "❌";
+    const elapsed = Math.round(performance.now() - startedAt) + "ms";
+    line.detail.textContent = detail ? detail + " · " + elapsed : elapsed;
+  }
+
+  function describe(error) {
+    if (!error) return "알 수 없는 오류";
+    const name = error.name || error.error || "Error";
+    return error.message ? name + ": " + error.message : String(name);
+  }
+
+  function stopTracks() {
+    if (microphone) for (const track of microphone.getTracks()) track.stop();
+    microphone = null;
+  }
+
+  // As nextEchoCancellation() of src/web/speech.ts.
+  const ECHO_KEY = "popsearch.mic-echo-cancellation";
+  let lastEcho = null;
+
+  function nextEchoCancellation() {
+    try {
+      const saved = localStorage.getItem(ECHO_KEY);
+      if (saved !== null) lastEcho = saved === "true";
+    } catch {
+      // No storage: this page's own memory alternates.
+    }
+    lastEcho = lastEcho === null ? false : !lastEcho;
+    try {
+      localStorage.setItem(ECHO_KEY, String(lastEcho));
+    } catch {
+      // As above.
+    }
+    return lastEcho;
+  }
+
+  function openMicrophone() {
+    const timer = setTimeout(function () {
+      report("mic", false, "권한 창이 떠 있거나 응답 없음");
+    }, MIC_TIMEOUT_MS);
+    let request;
+    try {
+      request = navigator.mediaDevices.getUserMedia({
+        audio: { echoCancellation: nextEchoCancellation(), sampleRate: 44100 },
+      });
+    } catch (error) {
+      request = Promise.reject(error);
+    }
+    request.then(
+      function (stream) {
+        clearTimeout(timer);
+        microphone = stream;
+        if (left) return stopTracks();
+        report("mic", true, "");
+        startRecognition();
+      },
+      function (error) {
+        clearTimeout(timer);
+        if (left) return;
+        report("mic", false, describe(error));
+        startRecognition();
+      },
+    );
+  }
+
+  function startRecognition() {
+    try {
+      const Constructor = window.SpeechRecognition ?? window.webkitSpeechRecognition;
+      if (!Constructor) throw new Error("이 브라우저에는 음성 인식이 없습니다");
+      recognition = new Constructor();
+      recognition.continuous = true;
+      recognition.interimResults = true;
+      recognition.lang = "ko-KR";
+      recognition.onaudiostart = audioStart;
+      recognition.onresult = result;
+      recognition.onerror = function (e) {
+        if (left || finishing) return;
+        recognitionFailed(e.message ? e.error + ": " + e.message : e.error);
+      };
+      recognition.onend = function () {
+        recognitionEnded = true;
+        if (onRecognitionEnd) return onRecognitionEnd();
+        if (left || finishing) return;
+        recognitionFailed("인식이 끝남");
+      };
+      recognition.start();
+      audioTimer = setTimeout(function () {
+        recognitionFailed("audiostart 없음");
+      }, AUDIO_START_TIMEOUT_MS);
+    } catch (error) {
+      recognitionFailed(describe(error));
+    }
+  }
+
+  // The recognition cannot go on: fills in what it leaves open, then reads aloud.
+  function recognitionFailed(reason) {
+    clearTimeout(audioTimer);
+    stopTracks();
+    if (!audioStarted) {
+      if (lines.recognition.ok === null) report("recognition", false, reason);
+      if (lines.chime.ok === null) report("chime", false, "audiostart가 없어 시험 못 함");
+    }
+    // With text already there, the 2 s of quiet lead on.
+    if (text) return;
+    if (lines.text.ok === null) report("text", false, reason);
+    finish();
+  }
+
+  function audioStart() {
+    if (left || finishing || audioStarted) return;
+    audioStarted = true;
+    clearTimeout(audioTimer);
+    report("recognition", true, "");
+    stopTracks();
+    byId("prompt").textContent = "지금 아무 말이나 하세요";
+    chimeDone = chime();
+    if (!text) {
+      textTimer = setTimeout(function () {
+        report("text", false, "10초 동안 받아쓴 글 없음");
+        finish();
+      }, TEXT_TIMEOUT_MS);
+    }
+  }
+
+  function result(e) {
+    if (left || finishing) return;
+    let next = "";
+    for (const part of Array.from(e.results)) next += part[0].transcript;
+    if (next === text || next === "") return;
+    if (!text) report("text", true, "");
+    text = next;
+    byId("transcript").textContent = text;
+    clearTimeout(textTimer);
+    clearTimeout(quietTimer);
+    quietTimer = setTimeout(finish, QUIET_MS);
+  }
+
+  // The notes of src/web/chime.ts.
+  function playNotes(audio) {
+    [880, 1320].forEach(function (frequency, i) {
+      const at = audio.currentTime + i * 0.09;
+      const oscillator = audio.createOscillator();
+      const gain = audio.createGain();
+      oscillator.frequency.value = frequency;
+      gain.gain.setValueAtTime(0, at);
+      gain.gain.linearRampToValueAtTime(0.08, at + 0.015);
+      gain.gain.linearRampToValueAtTime(0, at + 0.09);
+      oscillator.connect(gain).connect(audio.destination);
+      oscillator.start(at);
+      oscillator.stop(at + 0.09);
+    });
+  }
+
+  async function chime() {
+    try {
+      context = new AudioContext();
+      const limit = new Promise(function (resolve) {
+        setTimeout(resolve, CHIME_LIMIT_MS);
+      });
+      await Promise.race([context.resume(), limit]);
+      if (left) return;
+      const running = context.state === "running";
+      report("chime", running, "AudioContext " + context.state);
+      if (running) playNotes(context);
+    } catch (error) {
+      report("chime", false, describe(error));
+    }
+  }
+
+  function stopRecognition() {
+    return new Promise(function (resolve) {
+      if (!recognition || recognitionEnded) return resolve();
+      const timer = setTimeout(function () {
+        try {
+          recognition.abort();
+        } catch {
+          // Nothing left to stop.
+        }
+        resolve();
+      }, STOP_TIMEOUT_MS);
+      onRecognitionEnd = function () {
+        clearTimeout(timer);
+        resolve();
+      };
+      try {
+        recognition.stop();
+      } catch {
+        // The timer above goes on.
+      }
+    });
+  }
+
+  function speak() {
+    return new Promise(function (resolve) {
+      let timer = 0;
+      let settled = false;
+      function settle(ok, detail) {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        if (!left) report("speak", ok, detail);
+        resolve();
+      }
+      try {
+        const utterance = new SpeechSynthesisUtterance("읽어주기 시험입니다. 잘 들리나요?");
+        utterance.lang = "ko-KR";
+        utterance.onstart = function () {
+          settle(true, "");
+        };
+        utterance.onerror = function (e) {
+          settle(false, e.error || "error");
+        };
+        timer = setTimeout(function () {
+          settle(false, "5초 동안 시작하지 않음");
+        }, SPEAK_TIMEOUT_MS);
+        speechSynthesis.speak(utterance);
+      } catch (error) {
+        settle(false, describe(error));
+      }
+    });
+  }
+
+  async function finish() {
+    if (left || finishing) return;
+    finishing = true;
+    clearTimeout(audioTimer);
+    clearTimeout(textTimer);
+    clearTimeout(quietTimer);
+    await stopRecognition();
+    stopTracks();
+    await chimeDone;
+    if (left) return;
+    await speak();
+    if (left) return;
+    summarize();
+  }
+
+  function summarize() {
+    const failed = Object.values(lines)
+      .filter(function (line) {
+        return line.ok !== true;
+      })
+      .map(function (line) {
+        return line.label;
+      });
+    const result = document.createElement("p");
+    result.textContent = failed.length ? "안 된 것: " + failed.join(", ") : "모두 됐습니다";
+    const ask = document.createElement("p");
+    ask.textContent = "소리가 실제로 들렸는지도 알려 주세요";
+    byId("summary").append(result, ask);
+  }
+
+  function start() {
+    startedAt = performance.now();
+    const tapped = navigator.userActivation?.hasBeenActive;
+    report("tap", !tapped, tapped ? "이미 누른 기록이 있어 이번 시험은 인정되지 않습니다" : "");
+    openMicrophone();
+  }
+
+  addEventListener("pagehide", function () {
+    left = true;
+    clearTimeout(audioTimer);
+    clearTimeout(textTimer);
+    clearTimeout(quietTimer);
+    stopTracks();
+    try {
+      recognition?.abort();
+    } catch {
+      // Already over.
+    }
+    window.speechSynthesis?.cancel();
+  });
+
+  for (const [key, label] of STEPS) addLine(key, label);
+  if (document.visibilityState === "visible") {
+    start();
+  } else {
+    document.addEventListener("visibilitychange", function onVisible() {
+      if (document.visibilityState !== "visible") return;
+      document.removeEventListener("visibilitychange", onVisible);
+      start();
+    });
+  }
+})();
+</script>
+</body>
+</html>
