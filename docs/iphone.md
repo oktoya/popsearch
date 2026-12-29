@@ -265,6 +265,64 @@ PC 브라우저(맥북 등)에서 카메라가 있으면 사진 버튼이 **카�
 - iOS 설정에서 받아쓰기(설정 > 일반 > 키보드 > 받아쓰기 활성화)나 Siri가 켜져 있어야 합니다.
 - 버튼이 보이지 않거나 동작하지 않으면 키보드의 마이크 키를 쓰세요.
 
+### 5-6. 공유 메뉴에서 보내기 (자동 첨부)
+
+다른 앱에서 **공유**를 눌러 보낸 이미지·글·주소(URL)·파일이 팝써치 입력창과 첨부에 저절로 들어가게 합니다. 붙여넣기 버튼을 누르지 않아도 됩니다. 단축어는 Safari의 로그인을 쓸 수 없으므로 Cloudflare Access의 **서비스 토큰**이 필요합니다.
+
+#### 1) 서비스 토큰 만들기
+
+1. **Zero Trust → Access controls → Service credentials**(Service Tokens)에서 토큰을 만듭니다.
+2. 이름은 `popsearch-shortcut`, 기간은 만료 없음(Non-expiring) 또는 긴 기간으로 합니다.
+3. **Client ID**와 **Client Secret**을 복사합니다. 한 번만 보여 줍니다. 단축어에만 넣고 다른 사람에게 보내지 마세요. 이 단축어를 공유하면 값도 함께 넘어갑니다.
+
+#### 2) Access 정책 추가
+
+**Access controls → Applications**에서 팝써치 애플리케이션을 열고 **Policies**에 정책을 추가합니다. Action은 **Service Auth**, Include 규칙은 **Service Token** = `popsearch-shortcut`입니다. 3-2에서 만든 **Allow** 정책은 그대로 둡니다.
+
+#### 3) 단축어 만들기
+
+5-2의 단축어와 따로, 새 단축어(예: `팝써치로 보내기`)를 만듭니다. 단축어 앱의 입력창에 이렇게 적어 뼈대를 만들 수 있습니다.
+
+> 공유 시트에서 이미지, 텍스트, URL, 파일을 받아서 항목마다 'https://<주소>/api/inbox'에 POST 양식 요청을 보내고, 끝나면 사파리에 '<주소>' url을 포함하는 기존탭이 있으면 그 탭으로 전환하고 없으면 새탭으로 열어줘
+
+자동으로 만든 것은 빠지는 부분이 있을 수 있으니 아래 목록과 맞춰 고칩니다. **Client ID와 Client Secret은 입력창에 적지 말고** 만들어진 동작의 헤더 칸에 직접 넣습니다.
+
+```
+공유 시트에서 이미지, 텍스트, URL, 파일 받기   (단축어 설정의 "공유 시트에서 보기"를 켬)
+단축어 입력의 각 항목에 대해 반복
+    만약 반복 항목의 유형이 텍스트 또는 URL
+        URL 콘텐츠 가져오기 (요청 본문 양식: text = 반복 항목, 유형은 "텍스트")
+    그렇지 않으면
+        URL 콘텐츠 가져오기 (요청 본문 양식: file = 반복 항목, 유형은 "파일")
+    만약 끝
+반복 끝
+탭 찾기 (URL이 <주소>를 포함, 1개)
+만약 탭 값이 있음
+    탭 전환 (탭)
+그렇지 않으면
+    URL 열기 (https://<주소>/)
+만약 끝
+```
+
+두 **URL 콘텐츠 가져오기** 동작의 공통 값입니다.
+
+| 항목 | 값 |
+|---|---|
+| URL | `https://<주소>/api/inbox` |
+| 방법 | `POST` |
+| 헤더 `CF-Access-Client-Id` | `<Client ID>` |
+| 헤더 `CF-Access-Client-Secret` | `<Client Secret>` |
+| 헤더 `x-popsearch-client` | `shortcut` |
+| 요청 본문 | 양식(Form) |
+
+#### 동작 방식
+
+- 팝써치 화면이 보이면 글·주소는 입력창 끝에, 이미지·파일은 첨부로 들어갑니다. **자동으로 보내지 않으므로** 질문을 덧붙인 뒤 보내세요.
+- 화면이 가져가지 않은 항목은 최대 10분, 5개까지 기다립니다(넘치면 오래된 것부터 버립니다).
+- 원본은 화면이 가져갈 때까지 서버 메모리에만 있고 디스크에 저장하지 않습니다. 서버를 다시 시작하면 사라집니다.
+- 받는 종류는 이미지(PNG·JPEG·GIF·WebP·HEIC), PDF, 텍스트 파일, docx·xlsx·pptx·hwpx, 글과 주소입니다.
+- 팝써치를 여러 곳(PC 브라우저 등)에 띄워 두면 먼저 보이는 화면이 가져갑니다.
+
 ## 6. 업데이트
 
 웹 화면의 설정(왼쪽으로 두 번 밀기) 맨 아래 **서버 업데이트**에서 **업데이트** 버튼을 누릅니다. NAS가 새 이미지를 받아 `popsearch` 컨테이너만 새로 띄우고, 화면이 저절로 새로고침됩니다. 새 이미지가 없으면 "이미 최신입니다"가 보입니다. `.env`와 기록은 그대로 남습니다.
@@ -303,6 +361,7 @@ sudo docker compose up -d
 | 말해도 글자가 나오지 않음 | 마이크 버튼을 눌러 멈추고 다시 시도합니다. 그래도 안 되면 키보드의 마이크 키를 씁니다. 계속 그러면 Safari를 완전히 종료한 뒤 다시 엽니다. |
 | CLI 답변이 401 또는 로그인 오류 | 토큰이 틀렸거나 만료됐습니다. 맥에서 `claude setup-token`을 다시 실행해 `.env`의 `CLAUDE_CODE_OAUTH_TOKEN`을 바꾸고 `sudo docker compose up -d`를 실행합니다. |
 | Claude Code 버전을 올린 뒤 `Illegal instruction` | 새 버전이 NAS의 CPU에서 돌지 않는 것입니다. 이미지의 Claude Code 버전은 `Dockerfile`의 `CLAUDE_CODE_VERSION` 기본값이며 GitHub Actions가 빌드합니다. 바로 복구하려면 `.env`의 `POPSEARCH_TAG`에 전에 잘 동작하던 `sha-xxxxxxx`(GitHub 패키지 페이지)를 넣고 `sudo docker compose up -d`를 실행합니다. 근본적으로 고치려면 `Dockerfile`의 기본값을 2.1.358로 되돌려 푸시하고, 새 이미지가 빌드된 뒤 `POPSEARCH_TAG`를 비우고 업데이트 버튼을 누릅니다. |
+| 공유 단축어가 403 또는 HTML 로그인 화면을 받음 | 서비스 토큰 헤더(`CF-Access-Client-Id`, `CF-Access-Client-Secret`)의 이름과 값, Access 애플리케이션의 **Service Auth** 정책, `x-popsearch-client` 헤더를 확인합니다(5-6). |
 | 서버가 403을 돌려줌 | `CF_ACCESS_TEAM_DOMAIN` 또는 `CF_ACCESS_AUD`가 Access 애플리케이션과 다릅니다. 팀 도메인에 `https://`나 `/`가 붙지 않았는지도 확인하고, 고친 뒤 `sudo docker compose up -d`를 실행합니다. |
 | `popsearch`가 계속 다시 시작됨 | `sudo docker compose logs popsearch`를 확인합니다. `CF_ACCESS_TEAM_DOMAIN and CF_ACCESS_AUD must both be set`이면 `.env`의 두 값이 비어 있는 것입니다. |
 | API 답변은 Safari를 벗어나면 멈추는데 CLI 답변은 이어짐 | 정상 동작입니다. CLI 답변은 서버가 받아 두었다가 돌아오면 이어서 보여 주고, API 답변은 브라우저가 직접 받는 흐름이라 끊기면 멈춥니다. 긴 답이 필요하면 화면을 켜 두거나 CLI 방식을 쓰세요. |

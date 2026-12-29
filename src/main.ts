@@ -1705,6 +1705,7 @@ if (IS_WEB) {
         if (resuming === request) resuming = null;
       });
       resuming = request;
+      return request;
     },
     newConversation: async () => {
       panel.close(true);

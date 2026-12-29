@@ -1,6 +1,7 @@
 // Web-only UI: bar layout and buttons, camera, voice input, pages and the "#q=" URL fragment.
 import type { ModelKey } from "../provider_api";
 import { initCamera } from "./camera";
+import { initInbox } from "./inbox";
 import { initPaste } from "./paste";
 import {
   abortSpeech,
@@ -14,7 +15,7 @@ import { initUpdate } from "./update";
 export interface WebActions {
   settingsReady: Promise<unknown>;
   // Shows the conversation in progress; a send waits for it.
-  resume: () => void;
+  resume: () => Promise<void>;
   newConversation: () => Promise<void>;
   submit: () => void;
   send: (text: string, model: ModelKey | null, web: boolean) => void;
@@ -409,7 +410,9 @@ export function initWeb(actions: WebActions): WebBar {
     handleFragment().catch(() => {});
   });
   // A link with a question starts its own conversation.
-  if (parseFragment(location.hash)) handleFragment().catch(() => {});
-  else actions.resume();
+  const ready = parseFragment(location.hash)
+    ? handleFragment().catch(() => {})
+    : actions.resume();
+  initInbox(actions, voice.abortListening, ready);
   return bar;
 }

@@ -215,6 +215,15 @@ impl Hub {
         s.push(&owner, event, payload);
     }
 
+    /// An event for every page, whoever owns the sessions.
+    pub fn broadcast(&self, event: &str, payload: serde_json::Value) {
+        let mut s = self.lock();
+        let clients: Vec<String> = s.clients.keys().cloned().collect();
+        for client in clients {
+            s.push(&client, event, payload.clone());
+        }
+    }
+
     /// The running turn is being stopped: save what has arrived of it.
     pub fn cut_off(&self, note: &str) {
         self.lock().cut_off(&self.records, note);

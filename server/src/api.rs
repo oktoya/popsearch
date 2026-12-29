@@ -3,7 +3,7 @@
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use axum::Json;
 use axum::body::Bytes;
@@ -23,7 +23,7 @@ use crate::provider_cli::{self, AttachmentInput};
 use crate::records::Entry;
 use crate::service::Question;
 use crate::settings::Settings;
-use crate::{App, CLIENT_HEADER, history, office, og, update};
+use crate::{App, CLIENT_HEADER, history, inbox, office, og, update};
 
 const CLIENT_ID_LIMIT: usize = 100;
 
@@ -225,6 +225,11 @@ fn run(app: &App, client: &str, cmd: &str, value: Value) -> Result<Value, Failur
             Ok(Value::Null)
         }
         "resume" => reply(app.service.resume(client)),
+        "inbox_take" => {
+            let items = app.inbox.take(Instant::now());
+            Ok(items.into_iter().map(inbox::to_json).collect())
+        }
+        "inbox_count" => Ok(json!({ "count": app.inbox.count(Instant::now()) })),
         "web_update_status" => reply(update::status(app.update_dir.as_deref())),
         "web_update_start" => {
             update::start(app.update_dir.as_deref())?;

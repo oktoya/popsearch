@@ -135,6 +135,14 @@ Dockerfile, compose.yaml, .env.example  NAS 배포
 - `seen`은 그것을 만든 세션이 살아 있는 동안만 유효하다(`new_conversation`, 세션 재시작, 유휴 종료, 넘겨받기에서 지운다). 오류로 끝난 턴은 `seen`을 바꾸지 않는다.
 - 페이지는 `#q=` 조각이 없을 때 설정을 읽은 뒤 `resume`을 부르고, 대화를 보여 준 뒤 끝으로 스크롤한다(입력창에 포커스를 주지 않는다). 응답 전(최대 5초)의 전송은 기다리고, 실패하면 조용히 빈 화면이며, 그사이 새 대화를 시작했으면 응답을 버린다.
 
+### 공유 받은 편지함
+아이폰 공유 메뉴의 단축어가 올린 것을 화면의 첨부·입력창에 넣는다(`server/src/inbox.rs`, `src/web/inbox.ts`, 웹에만 있음). 설치는 [docs/iphone.md](docs/iphone.md) 5-6.
+- 엔드포인트: `POST /api/inbox`. `multipart/form-data`의 `file`·`text` 필드(개수·순서 자유), 또는 `text/plain` 본문(글 하나), 또는 받는 파일 형식의 본문(파일 하나, 이름은 `x-popsearch-filename` 헤더를 퍼센트 디코드). 성공은 `{"ok":true,"count":n}`, 실패는 400 `{"ok":false,"error"}`이며 하나라도 거부되면 아무것도 저장하지 않는다. 저장하면 모든 페이지에 SSE `inbox` 이벤트를 보낸다.
+- 인증: 다른 `/api/*`와 같이 `X-PopSearch-Client` 헤더와 Access JWT 검사를 거친다. 단축어는 Safari 로그인을 못 쓰므로 Access 서비스 토큰(`CF-Access-Client-Id`·`CF-Access-Client-Secret`, Service Auth 정책)을 쓴다.
+- 제한: 최대 5개(넘치면 오래된 것부터 버림), 10분이 지나면 삭제(접근할 때와 30초마다), 이미지 20MB, PDF 25MB, 텍스트 파일 2MB, docx/xlsx/pptx/hwpx 25MB, 글 100,000자. 서버 메모리에만 두고 디스크나 로그에 내용·파일명을 남기지 않는다.
+- 가져가기: `inbox_take`는 전부를 오래된 것부터 돌려주고 지운다(`inbox_count`는 개수만). 히스토리에는 다른 첨부처럼 축소본과 파일명만 남는다.
+- 페이지: 처음 화면(이어 보기 또는 `#q=`)을 보인 뒤와 `visibilitychange`(보임)·`pageshow`·`focus`·SSE `inbox` 때, 화면이 보일 때만 가져온다(한 번에 하나). 기록·설정 화면이면 대화 화면으로 바꾼다. 파일은 붙여넣기와 같은 첨부 경로를 거치고(HEIC/HEIF는 먼저 JPEG로 변환), 글은 입력창 끝에 붙인다. 입력창에 포커스를 주지 않고 자동 전송하지 않으며, 가져오기 실패는 알리지 않는다.
+
 ### 인증 (두 겹)
 1. Cloudflare Access: 본인 이메일만 허용. 터널 경로의 **Protect with Access**를 켜면 `cloudflared`도 서버에 넘기기 전에 토큰을 검사한다.
 2. 서버: 정적 파일을 포함한 모든 요청의 `Cf-Access-Jwt-Assertion`을 검증(RS256, `kid`, `aud`, `iss`, `exp`, `nbf`). `CF_ACCESS_TEAM_DOMAIN`·`CF_ACCESS_AUD`가 없으면 시작을 거부한다(`POPSEARCH_INSECURE_NO_AUTH=1`은 로컬 시험용).
