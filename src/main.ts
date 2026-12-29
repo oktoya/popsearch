@@ -11,6 +11,8 @@ import { initHistoryPanel, type ConversationDetail } from "./history";
 import { IS_WEB } from "./platform";
 import { initWeb, type WebBar } from "./web/init";
 import { cancelEndChime, playEndChime, unlockChime } from "./web/chime";
+import { letAudioGo } from "./web/audio";
+import { keepTalkAudio, logMic, markReadingEnd } from "./web/voice_trial";
 import {
   cloudVoiceChosen,
   isCloudSpeaking,
@@ -209,6 +211,8 @@ const VOICE_TALK_KEY = "popsearch.voice-talk";
 function setVoiceTalk(on: boolean) {
   voiceTalk = on;
   if (!IS_WEB) return;
+  if (on) keepTalkAudio();
+  else letAudioGo();
   try {
     if (!on) localStorage.removeItem(VOICE_TALK_KEY);
     else if (conversationId !== null) {
@@ -248,6 +252,7 @@ function stopReading() {
   readingVoice = null;
   // A stopped reading has no chime.
   chimeVoice = null;
+  if (IS_WEB) markReadingEnd();
   // The web's stop ends both voices.
   if (IS_WEB) stopCloudSpeech();
   else stopSpeaking();
@@ -276,6 +281,8 @@ function readVoice(voice: Voice) {
   // On the web speakCloud also reads with the system voice, at the chosen speed.
   const read = IS_WEB ? speakCloud : speak;
   read(voice.text, (started) => readingEnded(voice, started));
+  // After read: the cloud voice may just have made the audio context.
+  if (voiceTalk) keepTalkAudio();
   webBar?.refresh();
 }
 
@@ -284,18 +291,22 @@ function readingEnded(voice: Voice, started: boolean) {
   readingVoice = null;
   // As after an answer: an Escape meant to stop the reading is ignored.
   answerEndedAt = performance.now();
+  if (IS_WEB) markReadingEnd();
   markListenButton(voice);
   webBar?.refresh();
   if (chimeVoice === voice) {
     chimeVoice = null;
     chimeAfterReading(started);
-  }
+  } else if (voiceTalk) logMic("안 켬: 말로 물은 답의 자동 읽기가 아님");
 }
 
 // In a voice conversation the mic is turned on instead, and its ready chime is the one heard.
 // Dropped, not postponed, while the mic listens: it would mix into it.
 function chimeAfterReading(started: boolean) {
-  if (!started || webBar?.isListening()) return;
+  if (!started || webBar?.isListening()) {
+    if (voiceTalk) logMic(`안 켬: ${started ? "듣는 중" : "읽기 소리 없음"}`);
+    return;
+  }
   if (voiceTalk && webBar?.listenAgain()) return;
   playEndChime();
 }
@@ -344,6 +355,7 @@ function onVoicePart(text: string) {
   currentVoice = voice;
   readingVoice = voice;
   partReading.reading = reading;
+  if (voiceTalk) keepTalkAudio();
   if (pendingSave.spoken) chimeVoice = voice;
   reading.add(text);
   webBar?.refresh();

@@ -46,14 +46,63 @@ export function holdAudio(): () => void {
   };
 }
 
+// While set, the audio session stays "play-and-record" whatever is asked for.
+let fixedSession = false;
+
 // "playback" sounds in silent mode too; the mic cannot open while it is set.
 export function setSessionType(type: "auto" | "playback") {
   try {
     const session = (navigator as AudioSessionNavigator).audioSession;
-    if (session) session.type = type;
+    if (session) session.type = fixedSession ? "play-and-record" : type;
   } catch {
     // Silent mode then mutes the sound.
   }
+}
+
+// Kept audio is let go after this long without another keepAudio.
+const KEEP_IDLE_MS = 180000;
+let kept: { source: OscillatorNode; release: () => void; timer: number } | null = null;
+
+// Keeps the audio device on with a source that cannot be heard; does nothing without a context.
+export function keepAudio(fixed: boolean) {
+  const audio = context;
+  if (!audio) return;
+  try {
+    if (!kept) {
+      const source = audio.createOscillator();
+      const gain = audio.createGain();
+      source.frequency.value = 30;
+      gain.gain.value = 0.0001;
+      source.connect(gain).connect(audio.destination);
+      source.start();
+      kept = { source, release: holdAudio(), timer: 0 };
+    }
+    if (fixed) {
+      fixedSession = true;
+      setSessionType("auto");
+    }
+    clearTimeout(kept.timer);
+    kept.timer = window.setTimeout(letAudioGo, KEEP_IDLE_MS);
+    audio.resume().catch(() => {});
+  } catch {
+    // Sound is optional.
+  }
+}
+
+export function letAudioGo() {
+  if (!kept) return;
+  const { source, release, timer } = kept;
+  kept = null;
+  clearTimeout(timer);
+  try {
+    source.stop();
+    source.disconnect();
+  } catch {
+    // Not playing.
+  }
+  release();
+  fixedSession = false;
+  setSessionType("auto");
 }
 
 // Must be called synchronously in a user gesture, or while the microphone is in use:

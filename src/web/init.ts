@@ -10,12 +10,14 @@ import { initPaste } from "./paste";
 import { endsWithReadRequest } from "./read_request";
 import {
   abortSpeech,
+  type SpeechCallbacks,
   speechSupported,
   startSpeech,
   stopSpeech,
 } from "./speech";
 import { initSwipe } from "./swipe";
 import { initUpdate } from "./update";
+import { initVoiceTrial, keepTalkAudio, logMic, trialMethod } from "./voice_trial";
 
 export interface WebActions {
   settingsReady: Promise<unknown>;
@@ -106,6 +108,8 @@ const ANSWER_END_GUARD_MS = 500;
 const AUTO_SEND_MS = 1500;
 // In a voice conversation it then waits for an answer in progress, looking this often.
 const ANSWER_WAIT_MS = 300;
+// Trial method 3: the pause between the end of a reading and the mic.
+const LISTEN_AGAIN_MS = 1000;
 const FRAGMENT_MODELS: Record<string, ModelKey> = { h: "haiku", s: "sonnet", o: "opus" };
 
 // Decodes what it can; malformed sequences stay as they are, "+" stays "+".
@@ -278,6 +282,7 @@ function initVoiceSlot(
     // Without a gesture iOS allows the sound only while the microphone is in use.
     unlockChime();
     playChime();
+    if (actions.voiceTalk()) keepTalkAudio();
   }
 
   function cancelAutoSend() {
@@ -305,7 +310,14 @@ function initVoiceSlot(
     autoSendTimer = window.setTimeout(send, AUTO_SEND_MS);
   }
 
+  // Trial method 3: the start that is waiting.
+  let pendingStart = 0;
+  function cancelPendingStart() {
+    clearTimeout(pendingStart);
+  }
+
   function abortListening() {
+    cancelPendingStart();
     // Also after the recognition has ended: a send may still be waiting.
     cancelAutoSend();
     if (!listening) return;
@@ -315,6 +327,7 @@ function initVoiceSlot(
 
   // byTap: false when there is no gesture (the shortcut's signal).
   function startListening(byTap = true) {
+    cancelPendingStart();
     cancelAutoSend();
     stoppedByTap = false;
     actions.stopReading();
@@ -324,7 +337,7 @@ function initVoiceSlot(
     if (byTap) unlockChime();
     const before = input.value;
     const separator = before === "" || /\s$/.test(before) ? "" : " ";
-    const started = startSpeech({
+    const callbacks: SpeechCallbacks = {
       onReady: markReady,
       onText: (text) => {
         // For a browser that never reports the start of the sound.
@@ -344,8 +357,8 @@ function initVoiceSlot(
         setListening(false);
         if (SPEECH_ERRORS[code]) actions.showError(SPEECH_ERRORS[code]);
       },
-    });
-    if (started) setListening(true);
+    };
+    if (startSpeech(callbacks, byTap)) setListening(true);
   }
 
   function otherPageShown() {
@@ -362,13 +375,39 @@ function initVoiceSlot(
     startListening(false);
   }
 
+  // Why the mic is not to be turned on after a reading, or null.
+  function whyNotAgain() {
+    if (listening) return "듣는 중";
+    if (!supported) return "인식 미지원";
+    if (!actions.hasMicDevice()) return "마이크 없음";
+    if (input.disabled) return "입력창 비활성";
+    if (input.value.trim() !== "") return "입력창에 글";
+    if (document.hidden) return "가려짐";
+    if (otherPageShown()) return "다른 화면";
+    return null;
+  }
+
+  function startAgain() {
+    startListening(false);
+    if (!listening) logMic("안 켬: 시작 실패");
+    return listening;
+  }
+
   // The mic after a reading of a voice conversation: it does not get in the way of anything.
   function listenAgain() {
-    if (listening || !supported || !actions.hasMicDevice()) return false;
-    if (input.disabled || input.value.trim() !== "") return false;
-    if (document.hidden || otherPageShown()) return false;
-    startListening(false);
-    return listening;
+    const why = whyNotAgain();
+    if (why) {
+      logMic(`안 켬: ${why}`);
+      return false;
+    }
+    if (trialMethod() !== 3) return startAgain();
+    cancelPendingStart();
+    pendingStart = window.setTimeout(() => {
+      const later = actions.voiceTalk() ? whyNotAgain() : "음성 대화 끝";
+      if (later) logMic(`안 켬: ${later}`);
+      else startAgain();
+    }, LISTEN_AGAIN_MS);
+    return true;
   }
 
   // Keeps the focus (and the on-screen keyboard) as it is.
@@ -501,6 +540,7 @@ export function initWeb(actions: WebActions): WebBar {
   initAutoMicSetting();
   // The bar exists by the time the preview is tapped.
   initVoiceSetting(actions.stopReading, () => bar.refresh());
+  initVoiceTrial(actions.reading, speechSupported());
   initUpdate();
 
   const picker = document.createElement("input");
