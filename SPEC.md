@@ -137,11 +137,11 @@ Dockerfile, compose.yaml, .env.example  NAS 배포
 
 ### 공유 받은 편지함
 아이폰 공유 메뉴의 단축어가 올린 것을 화면의 첨부·입력창에 넣는다(`server/src/inbox.rs`, `src/web/inbox.ts`, 웹에만 있음). 설치는 [docs/iphone.md](docs/iphone.md) 5-6.
-- 엔드포인트: `POST /api/inbox`. `multipart/form-data`의 `file`·`text` 필드(개수·순서 자유), 또는 `text/plain` 본문(글 하나), 또는 받는 파일 형식의 본문(파일 하나, 이름은 `x-popsearch-filename` 헤더를 퍼센트 디코드). 성공은 `{"ok":true,"count":n}`, 실패는 400 `{"ok":false,"error"}`이며 하나라도 거부되면 아무것도 저장하지 않는다. 저장하면 모든 페이지에 SSE `inbox` 이벤트를 보낸다.
+- 엔드포인트: `POST /api/inbox`. `multipart/form-data`의 `file`·`text` 필드(개수·순서 자유), 또는 `text/plain` 본문(글 하나), 또는 받는 파일 형식의 본문(파일 하나, 이름은 `x-popsearch-filename` 헤더를 퍼센트 디코드). 성공은 `{"ok":true,"count":n}`, 실패는 400 `{"ok":false,"error"}`이며 하나라도 거부되면 아무것도 저장하지 않는다. 형식은 Content-Type과 확장자로 정하고, 둘 다로 알 수 없으면 파일 앞부분(PNG·JPEG·GIF·WebP·HEIC·AVIF·PDF)을 보고 알맞은 확장자를 붙인다. 그것도 아닌데 Content-Type과 확장자가 없는 UTF-8(NUL 없음)은 글로 받는다. 거부한 파일은 오류 메시지와 로그에 받은 Content-Type·확장자를 적는다. 저장하면 모든 페이지에 SSE `inbox` 이벤트를 보낸다.
 - 인증: 다른 `/api/*`와 같이 `X-PopSearch-Client` 헤더와 Access JWT 검사를 거친다. 단축어는 Safari 로그인을 못 쓰므로 Access 서비스 토큰(`CF-Access-Client-Id`·`CF-Access-Client-Secret`, Service Auth 정책)을 쓴다.
-- 제한: 최대 5개(넘치면 오래된 것부터 버림), 10분이 지나면 삭제(접근할 때와 30초마다), 이미지 20MB, PDF 25MB, 텍스트 파일 2MB, docx/xlsx/pptx/hwpx 25MB, 글 100,000자. 서버 메모리에만 두고 디스크나 로그에 내용·파일명을 남기지 않는다.
+- 제한: 최대 5개(넘치면 오래된 것부터 버림), 10분이 지나면 삭제(접근할 때와 30초마다), 이미지(AVIF 포함) 20MB, PDF 25MB, 텍스트 파일 2MB, docx/xlsx/pptx/hwpx 25MB, 글 100,000자. 서버 메모리에만 두고 디스크나 로그에 내용·파일명을 남기지 않는다.
 - 가져가기: `inbox_take`는 전부를 오래된 것부터 돌려주고 지운다(`inbox_count`는 개수만). 히스토리에는 다른 첨부처럼 축소본과 파일명만 남는다.
-- 페이지: 처음 화면(이어 보기 또는 `#q=`)을 보인 뒤와 `visibilitychange`(보임)·`pageshow`·`focus`·SSE `inbox` 때, 화면이 보일 때만 가져온다(한 번에 하나). 기록·설정 화면이면 대화 화면으로 바꾼다. 파일은 붙여넣기와 같은 첨부 경로를 거치고(HEIC/HEIF는 먼저 JPEG로 변환), 글은 입력창 끝에 붙인다. 입력창에 포커스를 주지 않고 자동 전송하지 않으며, 가져오기 실패는 알리지 않는다.
+- 페이지: 처음 화면(이어 보기 또는 `#q=`)을 보인 뒤와 `visibilitychange`(보임)·`pageshow`·`focus`·SSE `inbox` 때, 화면이 보일 때만 가져온다(한 번에 하나). 기록·설정 화면이면 대화 화면으로 바꾼다. 파일은 붙여넣기와 같은 첨부 경로를 거치고(HEIC/HEIF·AVIF처럼 바로 첨부할 수 없는 이미지는 먼저 JPEG로 변환), 글은 입력창 끝에 붙인다. 입력창에 포커스를 주지 않고 자동 전송하지 않으며, 가져오기 실패는 알리지 않는다.
 
 ### 인증 (두 겹)
 1. Cloudflare Access: 본인 이메일만 허용. 터널 경로의 **Protect with Access**를 켜면 `cloudflared`도 서버에 넘기기 전에 토큰을 검사한다.

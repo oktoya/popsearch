@@ -1,6 +1,7 @@
 //! Files and texts shared from outside the page (the iPhone share sheet),
 //! kept in memory until a page takes them. Nothing is written to disk.
 
+use std::borrow::Cow;
 use std::collections::VecDeque;
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
@@ -155,7 +156,8 @@ fn classify(content_type: &str, name: &str) -> Option<(Kind, String)> {
         return Some((Kind::Office, media_type.to_string()));
     }
     match essence.as_str() {
-        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/heic" | "image/heif" => {
+        "image/png" | "image/jpeg" | "image/gif" | "image/webp" | "image/heic" | "image/heif"
+        | "image/avif" => {
             return Some((Kind::Image, essence));
         }
         "application/pdf" => return Some((Kind::Pdf, essence)),
@@ -169,6 +171,7 @@ fn classify(content_type: &str, name: &str) -> Option<(Kind, String)> {
         "webp" => (Kind::Image, "image/webp"),
         "heic" => (Kind::Image, "image/heic"),
         "heif" => (Kind::Image, "image/heif"),
+        "avif" => (Kind::Image, "image/avif"),
         "pdf" => (Kind::Pdf, "application/pdf"),
         "md" => (Kind::Text, "text/markdown"),
         "txt" => (Kind::Text, "text/plain"),
@@ -177,6 +180,43 @@ fn classify(content_type: &str, name: &str) -> Option<(Kind, String)> {
         _ => return None,
     };
     Some((kind, media_type.to_string()))
+}
+
+/// By the first bytes: the kind, the media type and the extension to give the name.
+fn sniff(data: &[u8]) -> Option<(Kind, &'static str, &'static str)> {
+    if data.starts_with(b"\x89PNG") {
+        return Some((Kind::Image, "image/png", "png"));
+    }
+    if data.starts_with(b"\xff\xd8\xff") {
+        return Some((Kind::Image, "image/jpeg", "jpg"));
+    }
+    if data.starts_with(b"GIF8") {
+        return Some((Kind::Image, "image/gif", "gif"));
+    }
+    if data.starts_with(b"RIFF") && data.get(8..12) == Some(b"WEBP".as_slice()) {
+        return Some((Kind::Image, "image/webp", "webp"));
+    }
+    if data.get(4..8) == Some(b"ftyp".as_slice()) {
+        return match data.get(8..12)? {
+            b"heic" | b"heix" | b"hevc" | b"heim" | b"heis" | b"mif1" | b"msf1" => {
+                Some((Kind::Image, "image/heic", "heic"))
+            }
+            b"avif" | b"avis" => Some((Kind::Image, "image/avif", "avif")),
+            _ => None,
+        };
+    }
+    if data.starts_with(b"%PDF") {
+        return Some((Kind::Pdf, "application/pdf", "pdf"));
+    }
+    None
+}
+
+/// The extension as it may be shown and logged: what follows the last dot of a name
+/// is not one when it could be a piece of the name itself.
+fn plain_extension(name: &str) -> Option<String> {
+    let ext = extension(name);
+    let plain = (1..=10).contains(&ext.len()) && ext.bytes().all(|b| b.is_ascii_alphanumeric());
+    plain.then_some(ext)
 }
 
 /// The name of a raw body sent without one.
@@ -196,38 +236,67 @@ fn default_name(content_type: &str) -> String {
     format!("{stem}.{ext}")
 }
 
-/// `None` for an empty file, which is not stored.
+/// `None` for an empty file, which is not stored. A file of no known type that
+/// reads as text becomes a text item.
 fn file_content(
-    name: String,
+    mut name: String,
     content_type: &str,
     data: &[u8],
-) -> Result<Option<(Kind, Content)>, &'static str> {
+) -> Result<Option<(Kind, Content)>, Cow<'static, str>> {
     if data.is_empty() {
         return Ok(None);
     }
-    let Some((kind, media_type)) = classify(content_type, &name) else {
-        return Err("지원하지 않는 파일 형식입니다.");
+    let essence = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let extension = plain_extension(&name);
+    // For the error and the log: never the name or the content.
+    let shown_type: String = essence.chars().filter(char::is_ascii_graphic).take(100).collect();
+    let shown_type = if shown_type.is_empty() { "없음".to_string() } else { shown_type };
+    let shown_ext = extension.as_ref().map_or("확장자 없음".to_string(), |e| format!(".{e}"));
+    let rejected = |message: Cow<'static, str>| {
+        eprintln!("popsearch-server: inbox file rejected (type {shown_type}, extension {shown_ext})");
+        Err(message)
+    };
+    let (kind, media_type) = match classify(content_type, &name) {
+        Some(found) => found,
+        None => {
+            if let Some((kind, media_type, ext)) = sniff(data) {
+                if name == "공유한 파일" && kind == Kind::Image {
+                    name = "공유한 이미지".to_string();
+                }
+                name = format!("{name}.{ext}");
+                (kind, media_type.to_string())
+            } else if essence.is_empty()
+                && extension.is_none()
+                && !data.contains(&0)
+                && std::str::from_utf8(data).is_ok()
+            {
+                return text_content(data);
+            } else {
+                let message = format!("지원하지 않는 파일 형식입니다 ({shown_type}, {shown_ext}).");
+                return rejected(message.into());
+            }
+        }
     };
     if data.len() > kind.limit() {
-        return Err(kind.too_large());
+        return rejected(kind.too_large().into());
     }
     let data = data.to_vec();
     Ok(Some((kind, Content::File { name, media_type, data })))
 }
 
 /// `None` for a blank text, which is not stored.
-fn text_content(data: &[u8]) -> Result<Option<(Kind, Content)>, &'static str> {
+fn text_content(data: &[u8]) -> Result<Option<(Kind, Content)>, Cow<'static, str>> {
     let text = std::str::from_utf8(data).map_err(|_| "텍스트를 읽을 수 없습니다.")?;
     if text.trim().is_empty() {
         return Ok(None);
     }
     if text.chars().count() > MAX_TEXT_CHARS {
-        return Err("텍스트가 너무 깁니다 (최대 100,000자).");
+        return Err("텍스트가 너무 깁니다 (최대 100,000자).".into());
     }
     Ok(Some((Kind::Text, Content::Text(text.to_string()))))
 }
 
-async fn parse_multipart(request: Request) -> Result<Vec<(Kind, Content)>, &'static str> {
+async fn parse_multipart(request: Request) -> Result<Vec<(Kind, Content)>, Cow<'static, str>> {
     let mut multipart = Multipart::from_request(request, &()).await.map_err(|_| BAD_REQUEST)?;
     let mut parsed = Vec::new();
     while let Some(field) = multipart.next_field().await.map_err(|_| BAD_REQUEST)? {
@@ -254,7 +323,7 @@ async fn parse_multipart(request: Request) -> Result<Vec<(Kind, Content)>, &'sta
     Ok(parsed)
 }
 
-async fn parse(request: Request) -> Result<Vec<(Kind, Content)>, &'static str> {
+async fn parse(request: Request) -> Result<Vec<(Kind, Content)>, Cow<'static, str>> {
     let headers: HeaderMap = request.headers().clone();
     let content_type = headers
         .get(header::CONTENT_TYPE)
@@ -267,7 +336,7 @@ async fn parse(request: Request) -> Result<Vec<(Kind, Content)>, &'static str> {
     }
     let data = Bytes::from_request(request, &()).await.map_err(|_| BAD_REQUEST)?;
     if data.is_empty() {
-        return Err(EMPTY);
+        return Err(EMPTY.into());
     }
     if essence == "text/plain" {
         return Ok(text_content(&data)?.into_iter().collect());
@@ -290,7 +359,7 @@ pub async fn receive(State(app): State<Arc<App>>, request: Request) -> Response 
     let parsed = match parse(request).await {
         Ok(parsed) if parsed.is_empty() => return failure(EMPTY),
         Ok(parsed) => parsed,
-        Err(message) => return failure(message),
+        Err(message) => return failure(&message),
     };
     let count = parsed.len();
     let now = Instant::now();
@@ -473,6 +542,65 @@ mod tests {
         let events = app.service.hub.events_after("page", 0);
         assert_eq!(events.len(), 1);
         assert!(events[0].data.contains(r#""event":"inbox""#));
+    }
+
+    #[test]
+    fn types_are_sniffed() {
+        let file = |name: &str, content_type: &str, data: &[u8]| {
+            file_content(name.into(), content_type, data).map(|c| c.unwrap().1)
+        };
+        let typed = |name: &str, content_type: &str, data: &[u8]| match file(name, content_type, data)
+        {
+            Ok(Content::File { name, media_type, .. }) => (name, media_type),
+            other => panic!("not a file: {other:?}"),
+        };
+        for (data, media_type, ext) in [
+            (&b"\x89PNG\r\n"[..], "image/png", "png"),
+            (b"\xff\xd8\xff\xe0", "image/jpeg", "jpg"),
+            (b"GIF89a", "image/gif", "gif"),
+            (b"RIFF\0\0\0\0WEBPVP8 ", "image/webp", "webp"),
+            (b"\0\0\0\x18ftypheic", "image/heic", "heic"),
+            (b"\0\0\0\x18ftypmif1", "image/heic", "heic"),
+            (b"\0\0\0\x1cftypavif", "image/avif", "avif"),
+        ] {
+            for content_type in ["application/octet-stream", ""] {
+                assert_eq!(
+                    typed("공유한 파일", content_type, data),
+                    (format!("공유한 이미지.{ext}"), media_type.to_string())
+                );
+            }
+        }
+        assert_eq!(
+            typed("photo.tmp", "application/octet-stream", b"\x89PNG").0,
+            "photo.tmp.png"
+        );
+        assert_eq!(
+            typed("공유한 파일", "", b"%PDF-1.7"),
+            ("공유한 파일.pdf".to_string(), "application/pdf".to_string())
+        );
+        assert_eq!(typed("a.avif", "", b"x").1, "image/avif");
+        // An accepted type stays as sent.
+        assert_eq!(typed("a", "image/png", b"\xff\xd8\xff"), ("a".into(), "image/png".into()));
+
+        assert!(matches!(
+            file("공유한 파일", "", "첫 줄\n둘째".as_bytes()),
+            Ok(Content::Text(t)) if t == "첫 줄\n둘째"
+        ));
+        let error = |name: &str, content_type: &str, data: &[u8]| {
+            file(name, content_type, data).unwrap_err().into_owned()
+        };
+        assert_eq!(
+            error("비밀.ZIP", "application/zip; x=1", b"PK"),
+            "지원하지 않는 파일 형식입니다 (application/zip, .zip)."
+        );
+        assert_eq!(
+            error("공유한 파일", "", b"a\0b"),
+            "지원하지 않는 파일 형식입니다 (없음, 확장자 없음)."
+        );
+        assert_eq!(
+            error("v1. 비밀", "application/octet-stream", b"abc"),
+            "지원하지 않는 파일 형식입니다 (application/octet-stream, 확장자 없음)."
+        );
     }
 
     #[tokio::test]

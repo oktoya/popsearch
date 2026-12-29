@@ -8,7 +8,8 @@ type InboxItem =
   | { kind: "file"; name: string; mediaType: string; data: string }
   | { kind: "text"; text: string };
 
-const HEIC_TYPES = ["image/heic", "image/heif"];
+// The image types that can be attached as they are.
+const ATTACHABLE_TYPES = ["image/png", "image/jpeg", "image/gif", "image/webp"];
 // iOS Safari cannot draw a larger canvas; attachments are shrunk further anyway.
 const MAX_CANVAS_SIDE = 4096;
 
@@ -19,10 +20,10 @@ function toFile(item: Extract<InboxItem, { kind: "file" }>): File {
   return new File([bytes], item.name, { type: item.mediaType });
 }
 
-// HEIC is not an attachment type, but Safari can decode it. A file that cannot be
-// converted stays as it is, so that the usual message shows.
-async function heicToJpeg(file: File): Promise<File> {
-  if (!HEIC_TYPES.includes(file.type)) return file;
+// HEIC and AVIF are not attachment types, but Safari can decode them. A file that
+// cannot be converted stays as it is, so that the usual message shows.
+async function toJpeg(file: File): Promise<File> {
+  if (!file.type.startsWith("image/") || ATTACHABLE_TYPES.includes(file.type)) return file;
   const url = URL.createObjectURL(file);
   try {
     const img = new Image();
@@ -37,7 +38,7 @@ async function heicToJpeg(file: File): Promise<File> {
       canvas.toBlob(resolve, "image/jpeg", 0.9),
     );
     if (!blob) return file;
-    const name = file.name.replace(/\.(heic|heif)$/i, "") + ".jpg";
+    const name = file.name.replace(/\.[a-z0-9]+$/i, "") + ".jpg";
     return new File([blob], name, { type: "image/jpeg" });
   } catch {
     return file;
@@ -77,7 +78,7 @@ export function initInbox(actions: WebActions, abortListening: () => void, ready
     const files: File[] = [];
     const texts: string[] = [];
     for (const item of items) {
-      if (item.kind === "file") files.push(await heicToJpeg(toFile(item)));
+      if (item.kind === "file") files.push(await toJpeg(toFile(item)));
       else texts.push(item.text);
     }
     if (files.length > 0) actions.addFiles(files);
