@@ -126,7 +126,8 @@ body {
 }
 
 /* The same width while it says "그만". */
-html.web #web-voice-preview {
+html.web #web-voice-preview,
+html.web #web-voice-log-copy {
   min-width: 6em;
 }
 
@@ -174,7 +175,8 @@ html.web #web-voice-preview {
 #hotkey-change,
 #hotkey-reset,
 #web-update,
-#web-voice-preview {
+#web-voice-preview,
+#web-voice-log-copy {
   font-family: inherit;
   color: inherit;
   background: var(--q-bg);

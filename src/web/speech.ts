@@ -1,4 +1,5 @@
 // Web only: a small wrapper around the browser's speech recognition.
+import { audioContext } from "./audio";
 import { type MicTrace, traceMic } from "./voice_trial";
 
 interface RecognitionResultEvent {
@@ -36,24 +37,11 @@ const IS_IOS =
   /iPhone|iPad|iPod/.test(navigator.userAgent) ||
   (navigator.userAgent.includes("Mac") && navigator.maxTouchPoints > 1);
 
-// The echoCancellation of the last microphone opened here, kept for the next tab too.
-const ECHO_KEY = "popsearch.mic-echo-cancellation";
-let lastEcho: boolean | null = null;
-
-function nextEchoCancellation(): boolean {
-  try {
-    const saved = localStorage.getItem(ECHO_KEY);
-    if (saved !== null) lastEcho = saved === "true";
-  } catch {
-    // No storage: this page's own memory alternates.
-  }
-  lastEcho = lastEcho === null ? false : !lastEcho;
-  try {
-    localStorage.setItem(ECHO_KEY, String(lastEcho));
-  } catch {
-    // As above.
-  }
-  return lastEcho;
+// The key of a setting that is not stored any more.
+try {
+  localStorage.removeItem("popsearch.mic-echo-cancellation");
+} catch {
+  // No storage: nothing to remove.
 }
 
 function recognitionConstructor(): RecognitionConstructor | undefined {
@@ -202,15 +190,18 @@ export function startSpeech(callbacks: SpeechCallbacks, byTap = true): boolean {
 
     // iOS 27 leaves its capture unit marked as running after a recognition although it was
     // stopped, and the next recognition hears silence (WebKit bug 326069); opening the
-    // microphone with other settings makes WebKit rebuild the unit.
+    // microphone with other settings makes WebKit rebuild the unit. WebKit resets the unit to
+    // the device's sample rate for every new capture, so asking for another rate than the
+    // device's rebuilds it every time. Echo cancellation stays off: with it iOS uses its call
+    // audio unit, which turns other sounds down.
     // True was returned already, so a later failure to start is reported as an end.
     const beginLater = (failed?: string) => {
       if (!begin(failed)) callbacks.onEnd();
     };
-    const echoCancellation = nextEchoCancellation();
-    s.trace.asked(echoCancellation);
+    const sampleRate = audioContext()?.sampleRate === 44100 ? 48000 : 44100;
+    s.trace.asked(sampleRate);
     navigator.mediaDevices
-      .getUserMedia({ audio: { echoCancellation, sampleRate: 44100 } })
+      .getUserMedia({ audio: { echoCancellation: false, sampleRate } })
       .then(
         (stream) => {
           // Stopped or aborted meanwhile.

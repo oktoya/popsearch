@@ -1,6 +1,7 @@
 // Web-only UI: bar layout and buttons, camera, voice input, pages and the "#q=" URL fragment.
 import type { ModelKey } from "../provider_api";
 import { unlockSpeech } from "../speak";
+import { keepAudio, letAudioGo } from "./audio";
 import { initCamera } from "./camera";
 import { playChime, unlockChime } from "./chime";
 import { initVoiceSetting, warmCloudSpeech } from "./cloud_speech";
@@ -17,7 +18,7 @@ import {
 } from "./speech";
 import { initSwipe } from "./swipe";
 import { initUpdate } from "./update";
-import { initVoiceTrial, keepTalkAudio, logMic, trialMethod } from "./voice_trial";
+import { initVoiceTrial, logMic } from "./voice_trial";
 
 export interface WebActions {
   settingsReady: Promise<unknown>;
@@ -108,8 +109,6 @@ const ANSWER_END_GUARD_MS = 500;
 const AUTO_SEND_MS = 1500;
 // In a voice conversation it then waits for an answer in progress, looking this often.
 const ANSWER_WAIT_MS = 300;
-// Trial method 3: the pause between the end of a reading and the mic.
-const LISTEN_AGAIN_MS = 1000;
 const FRAGMENT_MODELS: Record<string, ModelKey> = { h: "haiku", s: "sonnet", o: "opus" };
 
 // Decodes what it can; malformed sequences stay as they are, "+" stays "+".
@@ -282,7 +281,7 @@ function initVoiceSlot(
     // Without a gesture iOS allows the sound only while the microphone is in use.
     unlockChime();
     playChime();
-    if (actions.voiceTalk()) keepTalkAudio();
+    if (actions.voiceTalk()) keepAudio();
   }
 
   function cancelAutoSend() {
@@ -310,14 +309,7 @@ function initVoiceSlot(
     autoSendTimer = window.setTimeout(send, AUTO_SEND_MS);
   }
 
-  // Trial method 3: the start that is waiting.
-  let pendingStart = 0;
-  function cancelPendingStart() {
-    clearTimeout(pendingStart);
-  }
-
   function abortListening() {
-    cancelPendingStart();
     // Also after the recognition has ended: a send may still be waiting.
     cancelAutoSend();
     if (!listening) return;
@@ -327,7 +319,6 @@ function initVoiceSlot(
 
   // byTap: false when there is no gesture (the shortcut's signal).
   function startListening(byTap = true) {
-    cancelPendingStart();
     cancelAutoSend();
     stoppedByTap = false;
     actions.stopReading();
@@ -387,12 +378,6 @@ function initVoiceSlot(
     return null;
   }
 
-  function startAgain() {
-    startListening(false);
-    if (!listening) logMic("안 켬: 시작 실패");
-    return listening;
-  }
-
   // The mic after a reading of a voice conversation: it does not get in the way of anything.
   function listenAgain() {
     const why = whyNotAgain();
@@ -400,14 +385,9 @@ function initVoiceSlot(
       logMic(`안 켬: ${why}`);
       return false;
     }
-    if (trialMethod() !== 3) return startAgain();
-    cancelPendingStart();
-    pendingStart = window.setTimeout(() => {
-      const later = actions.voiceTalk() ? whyNotAgain() : "음성 대화 끝";
-      if (later) logMic(`안 켬: ${later}`);
-      else startAgain();
-    }, LISTEN_AGAIN_MS);
-    return true;
+    startListening(false);
+    if (!listening) logMic("안 켬: 시작 실패");
+    return listening;
   }
 
   // Keeps the focus (and the on-screen keyboard) as it is.
@@ -540,7 +520,21 @@ export function initWeb(actions: WebActions): WebBar {
   initAutoMicSetting();
   // The bar exists by the time the preview is tapped.
   initVoiceSetting(actions.stopReading, () => bar.refresh());
-  initVoiceTrial(actions.reading, speechSupported());
+  initVoiceTrial(speechSupported());
+  // A hidden or left page does not keep the audio, unless it is still reading.
+  const letGo = () => {
+    if (!actions.reading()) letAudioGo();
+  };
+  document.addEventListener("visibilitychange", () => {
+    if (document.hidden) letGo();
+  });
+  window.addEventListener("pagehide", letGo);
+  // The key of the method choice that was tried before.
+  try {
+    localStorage.removeItem("popsearch.voice-trial");
+  } catch {
+    // No storage: nothing to remove.
+  }
   initUpdate();
 
   const picker = document.createElement("input");

@@ -46,7 +46,7 @@ export function holdAudio(): () => void {
   };
 }
 
-// While set, the audio session stays "play-and-record" whatever is asked for.
+// Set while the audio is kept: the audio session stays "play-and-record" whatever is asked for.
 let fixedSession = false;
 
 // "playback" sounds in silent mode too; the mic cannot open while it is set.
@@ -63,8 +63,10 @@ export function setSessionType(type: "auto" | "playback") {
 const KEEP_IDLE_MS = 180000;
 let kept: { source: OscillatorNode; release: () => void; timer: number } | null = null;
 
-// Keeps the audio device on with a source that cannot be heard; does nothing without a context.
-export function keepAudio(fixed: boolean) {
+// Keeps the audio device on with a source that cannot be heard, and the session fixed; does
+// nothing without a context. Because of WebKit bug 326069: an audio session that never ends
+// never stops the capture unit, so the next recognition hears; "playback" would stop it.
+export function keepAudio() {
   const audio = context;
   if (!audio) return;
   try {
@@ -77,10 +79,8 @@ export function keepAudio(fixed: boolean) {
       source.start();
       kept = { source, release: holdAudio(), timer: 0 };
     }
-    if (fixed) {
-      fixedSession = true;
-      setSessionType("auto");
-    }
+    fixedSession = true;
+    setSessionType("auto");
     clearTimeout(kept.timer);
     kept.timer = window.setTimeout(letAudioGo, KEEP_IDLE_MS);
     audio.resume().catch(() => {});

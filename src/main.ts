@@ -11,8 +11,8 @@ import { initHistoryPanel, type ConversationDetail } from "./history";
 import { IS_WEB } from "./platform";
 import { initWeb, type WebBar } from "./web/init";
 import { cancelEndChime, playEndChime, unlockChime } from "./web/chime";
-import { letAudioGo } from "./web/audio";
-import { keepTalkAudio, logMic, markReadingEnd } from "./web/voice_trial";
+import { keepAudio, letAudioGo } from "./web/audio";
+import { logMic, markReadingEnd } from "./web/voice_trial";
 import {
   cloudVoiceChosen,
   isCloudSpeaking,
@@ -211,7 +211,7 @@ const VOICE_TALK_KEY = "popsearch.voice-talk";
 function setVoiceTalk(on: boolean) {
   voiceTalk = on;
   if (!IS_WEB) return;
-  if (on) keepTalkAudio();
+  if (on) keepAudio();
   else letAudioGo();
   try {
     if (!on) localStorage.removeItem(VOICE_TALK_KEY);
@@ -282,7 +282,7 @@ function readVoice(voice: Voice) {
   const read = IS_WEB ? speakCloud : speak;
   read(voice.text, (started) => readingEnded(voice, started));
   // After read: the cloud voice may just have made the audio context.
-  if (voiceTalk) keepTalkAudio();
+  if (voiceTalk) keepAudio();
   webBar?.refresh();
 }
 
@@ -355,7 +355,7 @@ function onVoicePart(text: string) {
   currentVoice = voice;
   readingVoice = voice;
   partReading.reading = reading;
-  if (voiceTalk) keepTalkAudio();
+  if (voiceTalk) keepAudio();
   if (pendingSave.spoken) chimeVoice = voice;
   reading.add(text);
   webBar?.refresh();
