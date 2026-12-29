@@ -14,7 +14,9 @@ import { cancelEndChime, playEndChime, unlockChime } from "./web/chime";
 import {
   cloudVoiceChosen,
   isCloudSpeaking,
+  openCloudSpeech,
   speakCloud,
+  type CloudReading,
   stopCloudSpeech,
   stopVoicePreview,
   warmCloudSpeech,
@@ -195,6 +197,9 @@ let currentVoice: Voice | null = null;
 let readingVoice: Voice | null = null;
 // Web only: the automatic reading of a spoken turn; its natural end is told with a chime.
 let chimeVoice: Voice | null = null;
+// Web only: the turn's spoken version arrives in parts. Null before the first part and after
+// the whole text; reading is null when the first part was not read.
+let partReading: { voice: Voice; reading: CloudReading | null } | null = null;
 
 function markListenButton(voice: Voice) {
   if (voice.button) voice.button.textContent = voice === readingVoice ? "■ 그만" : "🔊 듣기";
@@ -238,19 +243,21 @@ function readVoice(voice: Voice) {
   markListenButton(voice);
   // On the web speakCloud also reads with the system voice, at the chosen speed.
   const read = IS_WEB ? speakCloud : speak;
-  read(voice.text, (started) => {
-    if (readingVoice !== voice) return;
-    readingVoice = null;
-    // As after an answer: an Escape meant to stop the reading is ignored.
-    answerEndedAt = performance.now();
-    markListenButton(voice);
-    webBar?.refresh();
-    if (chimeVoice === voice) {
-      chimeVoice = null;
-      chimeAfterReading(started);
-    }
-  });
+  read(voice.text, (started) => readingEnded(voice, started));
   webBar?.refresh();
+}
+
+function readingEnded(voice: Voice, started: boolean) {
+  if (readingVoice !== voice) return;
+  readingVoice = null;
+  // As after an answer: an Escape meant to stop the reading is ignored.
+  answerEndedAt = performance.now();
+  markListenButton(voice);
+  webBar?.refresh();
+  if (chimeVoice === voice) {
+    chimeVoice = null;
+    chimeAfterReading(started);
+  }
 }
 
 // Dropped, not postponed, while the mic listens: it would mix into it.
@@ -281,8 +288,51 @@ function addListenButton(actions: HTMLElement, voice: Voice) {
   actions.appendChild(button);
 }
 
+// The first part of a turn starts a cloud reading; the later ones are added to it.
+function onVoicePart(text: string) {
+  if (!pendingSave) return;
+  if (partReading) {
+    if (!partReading.reading) return;
+    partReading.voice.text += text;
+    partReading.reading.add(text);
+    return;
+  }
+  const voice: Voice = { text };
+  partReading = { voice, reading: null };
+  if (!useCloudVoice()) return;
+  if (pendingSave.resumed || pendingSave.stopping || webBar?.isListening()) return;
+  stopReading();
+  const reading = openCloudSpeech((started) => readingEnded(voice, started));
+  if (!reading) return;
+  currentVoice = voice;
+  readingVoice = voice;
+  partReading.reading = reading;
+  if (pendingSave.spoken) chimeVoice = voice;
+  reading.add(text);
+  webBar?.refresh();
+}
+
+// A turn that ends without the whole spoken version: its reading is finished with what it has.
+function endPartReading() {
+  const open = partReading;
+  partReading = null;
+  if (!open?.reading) return;
+  open.reading.finish();
+  currentVoice = null;
+}
+
 function onVoice(text: string) {
   if (!pendingSave) return;
+  if (partReading?.reading) {
+    // Read already, or stopped by the user: the rest is added, nothing is started again.
+    const { voice, reading } = partReading;
+    partReading = null;
+    const rest = text.slice(voice.text.length);
+    voice.text = text;
+    reading.add(rest);
+    reading.finish();
+    return;
+  }
   currentVoice = { text };
   // Not into the web mic while it listens.
   if (!pendingSave.resumed && !pendingSave.stopping && !webBar?.isListening()) {
@@ -666,6 +716,7 @@ function appendTurn(question: HTMLElement, model: string, web: boolean) {
   currentAnswer = a;
   currentRaw = "";
   currentVoice = null;
+  partReading = null;
 }
 
 function conversationTurns(conv: ConversationDetail): Turn[] {
@@ -1098,6 +1149,7 @@ function send(text: string, model: ModelKey, toggleWeb = false) {
       onError,
       onStatus: showStatus,
       onVoice,
+      onVoicePart,
     });
   } else {
     const request = {
@@ -1369,6 +1421,7 @@ function saveInterrupted() {
 async function onDone(sources: Source[] = [], modelId?: string | null, savedId?: number) {
   showStatus(null);
   cancelPendingRender();
+  endPartReading();
   if (currentAnswer) {
     renderCurrent();
     const actions = addCopyButtons(currentAnswer);
@@ -1415,6 +1468,7 @@ function onError(message: string) {
   pendingSave = null;
   // No chime for a turn that failed, though its reading goes on.
   chimeVoice = null;
+  endPartReading();
   if (currentAnswer) {
     currentRaw = "";
     if (settings.provider !== "api" && isAuthError(message)) {
@@ -1487,6 +1541,9 @@ function renderLoginPrompt(el: HTMLElement, original: string) {
 
 listen<{ text: string }>("popsearch://chunk", (e) => deliver(() => onChunk(e.payload.text)));
 listen<{ text: string }>("popsearch://voice", (e) => deliver(() => onVoice(e.payload.text)));
+listen<{ text: string }>("popsearch://voice-part", (e) =>
+  deliver(() => onVoicePart(e.payload.text)),
+);
 listen<{ text: string | null }>("popsearch://status", (e) =>
   deliver(() => showStatus(e.payload.text)),
 );

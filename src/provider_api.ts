@@ -23,6 +23,8 @@ export interface ApiHandlers {
   onStatus?: (text: string | null) => void;
   // The spoken version of the answer, at most once per turn.
   onVoice: (text: string) => void;
+  // Finished sentences of the spoken version, before onVoice gives the whole of it.
+  onVoicePart?: (text: string) => void;
   onError: (message: string) => void;
 }
 
@@ -366,11 +368,12 @@ export async function askApi(
     }
     let statusShown = false;
     let textStreamed = false;
-    const emit = ({ visible, voice }: VoiceSplit) => {
-      if (statusShown && (visible !== "" || voice !== null)) {
+    const emit = ({ visible, voice, part }: VoiceSplit) => {
+      if (statusShown && (visible !== "" || voice !== null || part !== null)) {
         statusShown = false;
         handlers.onStatus?.(null);
       }
+      if (part !== null) handlers.onVoicePart?.(part);
       if (voice !== null) handlers.onVoice(voice);
       if (visible !== "") {
         run.text += visible;

@@ -155,18 +155,24 @@ fn main() {
     }
 }
 
-async fn run(config: Config) -> Result<(), String> {
-    let history = history::open_at(&config.data.join("history.db"))
-        .map_err(|e| format!("cannot open the history database: {e}"))?;
-    let records = Arc::new(records::Records::new(history, &config.data));
-    let settings = settings::Store::new(config.data.join("settings.json"));
-    let http = reqwest::Client::builder()
+/// The client that everything but Google's voices shares.
+fn http_client() -> reqwest::Result<reqwest::Client> {
+    reqwest::Client::builder()
+        // `http2` is compiled in for Google's voices only.
+        .http1_only()
         .connect_timeout(Duration::from_secs(10))
         // The connection opened ahead for the cloud voice must still be there.
         .pool_idle_timeout(Duration::from_secs(120))
         .redirect(reqwest::redirect::Policy::none())
         .build()
-        .map_err(|e| e.to_string())?;
+}
+
+async fn run(config: Config) -> Result<(), String> {
+    let history = history::open_at(&config.data.join("history.db"))
+        .map_err(|e| format!("cannot open the history database: {e}"))?;
+    let records = Arc::new(records::Records::new(history, &config.data));
+    let settings = settings::Store::new(config.data.join("settings.json"));
+    let http = http_client().map_err(|e| e.to_string())?;
     let auth = config
         .access
         .map(|(team, aud)| auth::Access::new(team, aud, http.clone()));

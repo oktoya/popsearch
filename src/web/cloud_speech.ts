@@ -90,8 +90,7 @@ export function cloudVoiceChosen(): boolean {
 }
 
 function voiceOption(voice: CloudVoice): HTMLOptionElement {
-  const gender = voice.service === "Google" ? `, ${voice.gender === "female" ? "여" : "남"}` : "";
-  return new Option(`${voice.name} (${voice.service}${gender})`, voice.id);
+  return new Option(`${voice.name} (${voice.service})`, voice.id);
 }
 
 // Ends the preview, when one is being read.
@@ -271,6 +270,13 @@ function close(ended: Session) {
   ended.release();
 }
 
+// A reading whose text comes bit by bit; after its end or a stop both calls do nothing.
+export interface CloudReading {
+  add(text: string): void;
+  // No more text will come.
+  finish(): void;
+}
+
 // The contract of `speak`: onEnd is called exactly once, also on a stop, and is told
 // whether any sound really started. With a cloud voice, report gets the time to its first
 // sound, or null when the system voice takes over.
@@ -279,14 +285,24 @@ export function speakCloud(
   onEnd: (started: boolean) => void,
   report?: (firstSoundMs: number | null) => void,
 ) {
+  const reading = openCloudSpeech(onEnd, report);
+  if (!reading) {
+    speak(text, onEnd, rateChoice());
+    return;
+  }
+  reading.add(text);
+  reading.finish();
+}
+
+// Stops any reading before it. Null when the system voice is chosen.
+export function openCloudSpeech(
+  onEnd: (started: boolean) => void,
+  report?: (firstSoundMs: number | null) => void,
+): CloudReading | null {
   stopCloudSpeech();
   const voice = cloudVoiceChoice();
   const rate = rateChoice();
-  if (!voice) {
-    speak(text, onEnd, rate);
-    return;
-  }
-  const calledAt = performance.now();
+  if (!voice) return null;
   setSessionType("playback");
   unlockAudio();
   const audio = audioContext();
@@ -303,17 +319,60 @@ export function speakCloud(
   // Received and not scheduled yet.
   let pending: Float32Array<ArrayBuffer>[] = [];
   let pendingSamples = 0;
-  // Nothing more will arrive.
-  let complete = false;
+  // All the text so far, and the part of it not requested yet.
+  let full = "";
+  let queued = "";
+  // When the first text came.
+  let firstAt: number | null = null;
+  let finished = false;
+  let requesting = false;
+  // At least one answer has been received in full.
+  let answered = false;
+  // A later request has failed: only what is buffered is read.
+  let failed = false;
+  // The system voice takes over once all the text is here.
+  let fellBack = false;
   // When the scheduled sound ends, on the context's clock.
   let nextTime = 0;
   const clockAtCall = audio?.currentTime ?? 0;
 
-  function fallBack() {
-    if (session !== current || current.started) return;
+  // Nothing more will arrive.
+  function complete(): boolean {
+    return failed || (finished && !requesting && queued.trim() === "");
+  }
+
+  function readWithSystem() {
     close(current);
     report?.(null);
-    speak(text, onEnd, rate);
+    speak(full, onEnd, rate);
+  }
+
+  function fallBack() {
+    if (session !== current || current.started || fellBack) return;
+    if (finished) {
+      readWithSystem();
+      return;
+    }
+    fellBack = true;
+    clearInterval(current.timer);
+    current.abort.abort();
+    pending = [];
+    pendingSamples = 0;
+    setSessionType("auto");
+    current.release();
+  }
+
+  // A request has failed.
+  function fail() {
+    if (session !== current || fellBack) return;
+    if (!current.started) {
+      fallBack();
+      return;
+    }
+    // Sound has started: what is buffered is still read.
+    failed = true;
+    requesting = false;
+    pump();
   }
 
   function end() {
@@ -341,11 +400,11 @@ export function speakCloud(
 
   // Schedules what has arrived, and ends the reading when it has all been heard.
   function pump() {
-    if (session !== current || !audio) return;
+    if (session !== current || !audio || fellBack) return;
     // "running" alone is not enough: iOS can say so while the clock stands still.
     const running = (audio.state as string) === "running";
     if (!current.started) {
-      if (pendingSamples === 0 || (pendingSamples < START_SAMPLES && !complete)) return;
+      if (pendingSamples === 0 || (pendingSamples < START_SAMPLES && !answered && !complete())) return;
       if (!running || audio.currentTime <= clockAtCall) return;
     }
     try {
@@ -357,12 +416,12 @@ export function speakCloud(
     }
     pending = [];
     pendingSamples = 0;
-    if (!current.started) report?.(Math.round(performance.now() - calledAt));
+    if (!current.started) report?.(Math.round(performance.now() - firstAt!));
     current.started = true;
-    if (complete && audio.currentTime >= nextTime) end();
+    if (complete() && audio.currentTime >= nextTime) end();
   }
 
-  async function load() {
+  async function load(text: string) {
     const response = await fetch("/api/tts", {
       method: "POST",
       headers: { "Content-Type": "application/json", [CLIENT_HEADER]: CLIENT_ID },
@@ -371,15 +430,16 @@ export function speakCloud(
       signal: current.abort.signal,
     });
     if (!response.ok || !response.body) {
-      fallBack();
+      fail();
       return;
     }
     const reader = response.body.getReader();
     // The first byte of a sample cut in two.
     let odd: number | null = null;
+    let received = 0;
     for (;;) {
       const { done, value } = await reader.read();
-      if (session !== current) return;
+      if (session !== current || fellBack) return;
       if (done) break;
       let bytes = value;
       if (odd !== null) {
@@ -394,19 +454,50 @@ export function speakCloud(
       for (let i = 0; i < samples.length; i++) samples[i] = view.getInt16(i * 2, true) / 32768;
       pending.push(samples);
       pendingSamples += samples.length;
+      received += samples.length;
       pump();
     }
-    complete = true;
-    if (!current.started && pendingSamples === 0) fallBack();
+    if (received === 0) {
+      fail();
+      return;
+    }
+    requesting = false;
+    answered = true;
+    request();
+    pump();
+  }
+
+  // Requests what has been collected, one request at a time.
+  function request() {
+    if (session !== current || requesting || failed || fellBack) return;
+    const text = queued.trim();
+    if (text === "") return;
+    queued = "";
+    requesting = true;
+    load(text).catch(fail);
+  }
+
+  function add(text: string) {
+    if (session !== current || finished) return;
+    full += text;
+    queued += text;
+    if (full.trim() === "") return;
+    firstAt ??= performance.now();
+    if (!audio) fallBack();
+    else request();
+  }
+
+  function finish() {
+    if (session !== current || finished) return;
+    finished = true;
+    if (fellBack) readWithSystem();
+    else if (full.trim() === "") end();
     else pump();
   }
 
-  if (!audio) {
-    fallBack();
-    return;
-  }
   current.timer = window.setInterval(() => {
-    if (!current.started && performance.now() - calledAt >= START_LIMIT_MS) {
+    if (!audio) return;
+    if (!current.started && firstAt !== null && performance.now() - firstAt >= START_LIMIT_MS) {
       fallBack();
       return;
     }
@@ -414,16 +505,7 @@ export function speakCloud(
     if ((audio.state as string) !== "running") audio.resume().catch(() => {});
     pump();
   }, TICK_MS);
-  load().catch(() => {
-    if (session !== current) return;
-    if (!current.started) {
-      fallBack();
-      return;
-    }
-    // Sound has started: what is buffered is still read.
-    complete = true;
-    pump();
-  });
+  return { add, finish };
 }
 
 // Also stops the system voice that a fallback started.

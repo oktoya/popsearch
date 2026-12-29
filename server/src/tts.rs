@@ -267,8 +267,10 @@ fn ssml(text: &str, voice: Voice, rate: f64) -> String {
         content = format!("<prosody rate=\"{percent:+}%\">{content}</prosody>");
     }
     format!(
-        "<speak version=\"1.0\" xmlns=\"http://www.w3.org/2001/10/synthesis\" xml:lang=\"{language}\">\
-         <voice name=\"{}\">{}</voice></speak>",
+        "<speak version=\"1.0\" xmlns=\"http://www.w3.org/2001/10/synthesis\" \
+         xmlns:mstts=\"https://www.w3.org/2001/mstts\" xml:lang=\"{language}\">\
+         <voice name=\"{}\"><mstts:silence type=\"Leading-exact\" value=\"0ms\"/>\
+         <mstts:silence type=\"Tailing-exact\" value=\"150ms\"/>{}</voice></speak>",
         voice_name(language, voice),
         content
     )
@@ -290,7 +292,7 @@ pub async fn speak(State(app): State<Arc<App>>, body: Result<Bytes, BytesRejecti
     }
     match tts.choice(&voice) {
         Some(Choice::Azure(azure, voice)) => azure.speak(&app.http, &text, voice, rate).await,
-        Some(Choice::Google(google, name)) => google.speak(&app.http, &text, name, rate).await,
+        Some(Choice::Google(google, name)) => google.speak(&text, name, rate).await,
         None => error_reply(StatusCode::BAD_REQUEST, "잘못된 요청입니다."),
     }
 }
@@ -306,7 +308,7 @@ pub async fn warm(State(app): State<Arc<App>>, body: Result<Bytes, BytesRejectio
     if let (Some(tts), Some(Warm { voice })) = (&app.tts, asked) {
         match tts.choice(&voice) {
             Some(Choice::Azure(azure, _)) => azure.warm(&app.http, Instant::now()),
-            Some(Choice::Google(google, _)) => google.warm(&app.http, Instant::now()),
+            Some(Choice::Google(google, _)) => google.warm(Instant::now()),
             None => {}
         }
     }
@@ -393,20 +395,20 @@ mod tests {
         let both = Tts::from_values(Some("a".into()), None, Some("g".into()), None).unwrap().unwrap();
         let voices = serde_json::to_value(both.voices()).unwrap();
         let voices = voices.as_array().unwrap();
-        assert_eq!(voices.len(), 32);
+        assert_eq!(voices.len(), 4);
         assert_eq!(voices[0], json!({ "id": "azure-hyunsu", "name": "Hyunsu", "service": "Azure", "gender": "male" }));
         assert_eq!(voices[1]["id"], "azure-soonbok");
-        assert_eq!(voices[2], json!({ "id": "google-achernar", "name": "Achernar", "service": "Google", "gender": "female" }));
-        assert_eq!(voices[31]["id"], "google-zubenelgenubi");
+        assert_eq!(voices[2], json!({ "id": "google-erinome", "name": "Erinome", "service": "Google", "gender": "female" }));
+        assert_eq!(voices[3]["id"], "google-zubenelgenubi");
         assert!(voices.iter().all(|v| both.choice(v["id"].as_str().unwrap()).is_some()));
 
         let azure = tts(String::new());
         assert_eq!(azure.voices().len(), 2);
-        assert!(azure.choice("google-kore").is_none());
+        assert!(azure.choice("google-erinome").is_none());
         let google = google_tts(String::new());
-        assert_eq!(google.voices().len(), 30);
+        assert_eq!(google.voices().len(), 2);
         assert!(google.choice("azure-hyunsu").is_none());
-        for unknown in ["female", "google-Kore", "google-", ""] {
+        for unknown in ["female", "google-Erinome", "google-kore", "google-", ""] {
             assert!(both.choice(unknown).is_none(), "{unknown}");
         }
     }
@@ -436,7 +438,7 @@ mod tests {
     fn speaking_rate() {
         for (rate, percent) in [(0.5, "-50%"), (1.1, "+10%"), (1.2, "+20%"), (1.7, "+70%"), (2.0, "+100%")] {
             let ssml = ssml("a<b", Voice::Male, rate);
-            let expected = format!("\"><prosody rate=\"{percent}\">a&lt;b</prosody></voice>");
+            let expected = format!("/><prosody rate=\"{percent}\">a&lt;b</prosody></voice>");
             assert!(ssml.contains(&expected), "{ssml}");
         }
         assert!(!ssml("hi", Voice::Male, 1.0).contains("prosody"));
@@ -475,7 +477,12 @@ mod tests {
         assert_eq!(parts.headers["x-microsoft-outputformat"], "raw-24khz-16bit-mono-pcm");
         assert_eq!(parts.headers["user-agent"], "popsearch");
         let body = String::from_utf8(body.to_vec()).unwrap();
-        assert!(body.contains("<voice name=\"ko-KR-HyunsuNeural\"><prosody rate=\"+20%\">가 &lt; 나</prosody></voice>"), "{body}");
+        let voice = "<voice name=\"ko-KR-HyunsuNeural\">\
+            <mstts:silence type=\"Leading-exact\" value=\"0ms\"/>\
+            <mstts:silence type=\"Tailing-exact\" value=\"150ms\"/>\
+            <prosody rate=\"+20%\">가 &lt; 나</prosody></voice>";
+        assert!(body.contains(voice), "{body}");
+        assert!(body.contains("xmlns:mstts=\"https://www.w3.org/2001/mstts\""), "{body}");
         assert!(body.contains("xml:lang=\"ko-KR\""), "{body}");
     }
 
@@ -523,7 +530,7 @@ mod tests {
             json!({ "text": "가".repeat(MAX_CHARS + 1), "voice": "azure-soonbok" }),
             json!({ "text": "hi", "voice": "child" }),
             json!({ "text": "hi", "voice": "female" }),
-            json!({ "text": "hi", "voice": "google-kore" }),
+            json!({ "text": "hi", "voice": "google-erinome" }),
             json!({ "text": "hi" }),
             json!({ "text": "hi", "voice": "azure-soonbok", "rate": 0.49 }),
             json!({ "text": "hi", "voice": "azure-soonbok", "rate": 2.01 }),
@@ -559,7 +566,7 @@ mod tests {
     /// the parts that get a 500.
     async fn google_mock(gate: Arc<tokio::sync::Notify>, fail: &'static str) -> String {
         let mock = Router::new().route(
-            "/{*path}",
+            REST_PATH,
             any(move |body: String| {
                 let gate = gate.clone();
                 async move {
@@ -580,8 +587,10 @@ mod tests {
 
     const TWO_PARTS: &str = "The first sentence. The second one.";
 
+    const REST_PATH: &str = "/v1/text:synthesize";
+
     async fn google_ask(base: String) -> Response {
-        ask(app(Some(google_tts(base))), json!({ "text": TWO_PARTS, "voice": "google-kore" })).await
+        ask(app(Some(google_tts(base))), json!({ "text": TWO_PARTS, "voice": "google-erinome" })).await
     }
 
     async fn next(stream: &mut axum::body::BodyDataStream) -> Option<Result<Bytes, axum::Error>> {
@@ -592,7 +601,7 @@ mod tests {
     async fn google_request_as_it_arrives() {
         let (seen_tx, mut seen) = mpsc::unbounded_channel();
         let mock = Router::new().route(
-            "/{*path}",
+            REST_PATH,
             any(move |request: Request| async move {
                 let (parts, body) = request.into_parts();
                 let body = axum::body::to_bytes(body, 4096).await.unwrap();
@@ -603,7 +612,7 @@ mod tests {
         let base = serve(mock).await;
         let response = ask(
             app(Some(google_tts(base))),
-            json!({ "text": "안녕 \"<&", "voice": "google-puck", "rate": 1.2 }),
+            json!({ "text": "안녕 \"<&", "voice": "google-zubenelgenubi", "rate": 1.2 }),
         )
         .await;
         assert_eq!(response.status(), StatusCode::OK);
@@ -611,7 +620,7 @@ mod tests {
         assert_eq!(axum::body::to_bytes(response.into_body(), 4096).await.unwrap(), "ok");
         let (parts, body) = seen.recv().await.unwrap();
         assert_eq!(parts.method, "POST");
-        assert_eq!(parts.uri, "/v1/text:synthesize");
+        assert_eq!(parts.uri.path(), "/v1/text:synthesize");
         assert_eq!(parts.headers["x-goog-api-key"], "google-key");
         assert_eq!(parts.headers["content-type"], "application/json");
         assert_eq!(parts.headers["user-agent"], "popsearch");
@@ -619,7 +628,7 @@ mod tests {
             serde_json::from_slice::<serde_json::Value>(&body).unwrap(),
             json!({
                 "input": { "text": "안녕 \"<&" },
-                "voice": { "languageCode": "ko-KR", "name": "ko-KR-Chirp3-HD-Puck" },
+                "voice": { "languageCode": "ko-KR", "name": "ko-KR-Chirp3-HD-Zubenelgenubi" },
                 "audioConfig": { "audioEncoding": "LINEAR16", "sampleRateHertz": 24000, "speakingRate": 1.2 },
             })
         );
@@ -641,7 +650,7 @@ mod tests {
         // The first answer waits until the second has been given.
         let gate = Arc::new(tokio::sync::Notify::new());
         let mock = Router::new().route(
-            "/{*path}",
+            REST_PATH,
             any(move |body: String| {
                 let gate = gate.clone();
                 async move {
@@ -702,12 +711,225 @@ mod tests {
             assert_eq!(warm_with(nothing).await, StatusCode::NO_CONTENT);
         }
         for _ in 0..2 {
-            assert_eq!(warm_with(r#"{"voice":"google-kore"}"#).await, StatusCode::NO_CONTENT);
+            assert_eq!(warm_with(r#"{"voice":"google-erinome"}"#).await, StatusCode::NO_CONTENT);
         }
-        for _ in 0..2 {
-            let uri = tokio::time::timeout(LIMIT, seen.recv()).await.unwrap().unwrap();
-            assert_eq!(uri, "/v1/voices?languageCode=ko-KR");
-        }
+        let uri = tokio::time::timeout(LIMIT, seen.recv()).await.unwrap().unwrap();
+        assert!(uri.ends_with("/v1/voices?languageCode=ko-KR"), "{uri}");
         assert!(tokio::time::timeout(Duration::from_millis(200), seen.recv()).await.is_err());
+    }
+
+    const STREAM_PATH: &str = "/google.cloud.texttospeech.v1.TextToSpeech/StreamingSynthesize";
+
+    /// A gRPC message with `audio` as `audio_content` (shorter than 128 bytes).
+    fn grpc(audio: &[u8]) -> Vec<u8> {
+        let mut out = vec![0, 0, 0, 0, audio.len() as u8 + 2, 0x0a, audio.len() as u8];
+        out.extend_from_slice(audio);
+        out
+    }
+
+    /// A body that gives what is sent to it, as it is sent.
+    fn fed() -> (mpsc::UnboundedSender<Vec<u8>>, impl Fn() -> Body + Clone + Send + Sync + 'static) {
+        let (sender, receiver) = mpsc::unbounded_channel::<Vec<u8>>();
+        let receiver = Arc::new(Mutex::new(Some(receiver)));
+        let body = move || {
+            let receiver = receiver.lock().unwrap().take().unwrap();
+            Body::from_stream(futures_util::stream::unfold(receiver, |mut r| async move {
+                let chunk = r.recv().await?;
+                Some((Ok::<_, std::io::Error>(chunk), r))
+            }))
+        };
+        (sender, body)
+    }
+
+    #[tokio::test]
+    async fn google_stream_request_and_pieces_as_they_arrive() {
+        let (chunks, body) = fed();
+        let (seen_tx, mut seen) = mpsc::unbounded_channel();
+        let mock = Router::new().route(
+            STREAM_PATH,
+            any(move |request: Request| async move {
+                let (parts, sent) = request.into_parts();
+                let sent = axum::body::to_bytes(sent, 4096).await.unwrap();
+                seen_tx.send((parts, sent)).unwrap();
+                body()
+            }),
+        );
+        let base = serve(mock).await;
+        // A WAV header before the first sound, the frame cut in the middle of its prefix.
+        let mut wav = google::tests::wav(b"", 1, 24000, 16, false);
+        wav.extend_from_slice(b"ab");
+        let first = grpc(&wav);
+        chunks.send(first[..3].to_vec()).unwrap();
+        chunks.send(first[3..20].to_vec()).unwrap();
+        chunks.send(first[20..].to_vec()).unwrap();
+        let response = tokio::time::timeout(LIMIT, google_ask(base)).await.unwrap();
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()[header::CONTENT_TYPE], "application/octet-stream");
+        let mut stream = response.into_body().into_data_stream();
+        assert_eq!(next(&mut stream).await.unwrap().unwrap(), "ab");
+        // Two frames in one chunk and the start of a third.
+        let mut chunk = grpc(b"cd");
+        chunk.extend(grpc(b"RIFF"));
+        let last = grpc(b"ef");
+        chunk.extend_from_slice(&last[..6]);
+        chunks.send(chunk).unwrap();
+        assert_eq!(next(&mut stream).await.unwrap().unwrap(), "cd");
+        assert_eq!(next(&mut stream).await.unwrap().unwrap(), "RIFF");
+        chunks.send(last[6..].to_vec()).unwrap();
+        assert_eq!(next(&mut stream).await.unwrap().unwrap(), "ef");
+        drop(chunks);
+        assert!(next(&mut stream).await.is_none());
+
+        let (parts, sent) = seen.recv().await.unwrap();
+        assert_eq!(parts.method, "POST");
+        assert_eq!(parts.version, axum::http::Version::HTTP_2);
+        assert_eq!(parts.headers["x-goog-api-key"], "google-key");
+        assert_eq!(parts.headers["content-type"], "application/grpc");
+        assert_eq!(parts.headers["te"], "trailers");
+        assert_eq!(parts.headers["user-agent"], "popsearch");
+        let holds = |part: &[u8]| sent.windows(part.len()).any(|w| w == part);
+        assert!(holds(b"en-US-Chirp3-HD-Erinome"));
+        assert!(holds(TWO_PARTS.replace(". ", ".\n").as_bytes()));
+    }
+
+    #[tokio::test]
+    async fn google_stream_broken_after_sound_is_an_error() {
+        let mut compressed = grpc(b"cd");
+        compressed[0] = 1;
+        for bad in [compressed, grpc(b"cd")[..4].to_vec(), vec![0, 0xff, 0xff, 0xff, 0xff]] {
+            let mut answer = grpc(b"ab");
+            answer.extend(bad);
+            let mock = Router::new().route(STREAM_PATH, any(move || async move { answer }));
+            let response = google_ask(serve(mock).await).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let mut stream = response.into_body().into_data_stream();
+            assert_eq!(next(&mut stream).await.unwrap().unwrap(), "ab");
+            assert!(next(&mut stream).await.unwrap().is_err());
+        }
+    }
+
+    /// An HTTP/2 server written out by hand, for trailers: it answers one request with 200,
+    /// `answer` and then `grpc-status`.
+    async fn trailing_mock(answer: Vec<u8>, status: &'static str) -> String {
+        use tokio::io::{AsyncReadExt, AsyncWriteExt};
+        fn http2(kind: u8, flags: u8, stream: u8, payload: &[u8]) -> Vec<u8> {
+            let mut out = (payload.len() as u32).to_be_bytes()[1..].to_vec();
+            out.extend_from_slice(&[kind, flags, 0, 0, 0, stream]);
+            out.extend_from_slice(payload);
+            out
+        }
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(async move {
+            let (mut socket, _) = listener.accept().await.unwrap();
+            let mut preface = [0; 24];
+            socket.read_exact(&mut preface).await.unwrap();
+            socket.write_all(&http2(4, 0, 0, &[])).await.unwrap();
+            loop {
+                let mut head = [0; 9];
+                if socket.read_exact(&mut head).await.is_err() {
+                    return;
+                }
+                let length = u32::from_be_bytes([0, head[0], head[1], head[2]]) as usize;
+                socket.read_exact(&mut vec![0; length]).await.unwrap();
+                let (kind, flags) = (head[3], head[4]);
+                if kind == 4 && flags & 1 == 0 {
+                    socket.write_all(&http2(4, 1, 0, &[])).await.unwrap();
+                }
+                // The end of the request.
+                if kind <= 1 && flags & 1 == 1 {
+                    let mut trailers = vec![0, 11];
+                    trailers.extend_from_slice(b"grpc-status");
+                    trailers.push(status.len() as u8);
+                    trailers.extend_from_slice(status.as_bytes());
+                    // `:status: 200` is entry 8 of the static table.
+                    let mut out = http2(1, 4, 1, &[0x88]);
+                    out.extend(http2(0, 0, 1, &answer));
+                    out.extend(http2(1, 5, 1, &trailers));
+                    socket.write_all(&out).await.unwrap();
+                }
+            }
+        });
+        base
+    }
+
+    #[tokio::test]
+    async fn google_stream_status_in_the_trailers() {
+        for (status, good) in [("0", true), ("13", false)] {
+            let response = google_ask(trailing_mock(grpc(b"ab"), status).await).await;
+            assert_eq!(response.status(), StatusCode::OK);
+            let mut stream = response.into_body().into_data_stream();
+            assert_eq!(next(&mut stream).await.unwrap().unwrap(), "ab");
+            let end = next(&mut stream).await;
+            assert_eq!(end.is_none(), good, "{status}");
+            assert!(end.is_none_or(|e| e.is_err()), "{status}");
+        }
+    }
+
+    #[tokio::test]
+    async fn google_stream_failures_fall_back_to_rest_for_a_while() {
+        let mut compressed = grpc(b"cd");
+        compressed[0] = 1;
+        for (status, grpc_status, stream_body) in [
+            (StatusCode::FORBIDDEN, None, Vec::new()),
+            (StatusCode::OK, Some("7"), Vec::new()),
+            (StatusCode::OK, None, Vec::new()),
+            (StatusCode::OK, None, grpc(b"")),
+            (StatusCode::OK, None, compressed),
+            (StatusCode::OK, None, b"not grpc".to_vec()),
+        ] {
+            let (seen_tx, mut seen) = mpsc::unbounded_channel();
+            let rest_seen = seen_tx.clone();
+            let mock = Router::new()
+                .route(
+                    STREAM_PATH,
+                    any(move || async move {
+                        seen_tx.send("stream").unwrap();
+                        let mut headers = axum::http::HeaderMap::new();
+                        if let Some(grpc_status) = grpc_status {
+                            headers.insert("grpc-status", grpc_status.parse().unwrap());
+                        }
+                        (status, headers, stream_body)
+                    }),
+                )
+                .route(
+                    REST_PATH,
+                    any(move || async move {
+                        rest_seen.send("rest").unwrap();
+                        answer("ok")
+                    }),
+                );
+            let app = app(Some(google_tts(serve(mock).await)));
+            for _ in 0..2 {
+                let response = ask(app.clone(), json!({ "text": "hi", "voice": "google-erinome" })).await;
+                assert_eq!(response.status(), StatusCode::OK);
+                assert_eq!(axum::body::to_bytes(response.into_body(), 4096).await.unwrap(), "ok");
+            }
+            let seen: Vec<_> = std::iter::from_fn(|| seen.try_recv().ok()).collect();
+            assert_eq!(seen, ["stream", "rest", "rest"]);
+        }
+    }
+
+    /// The protocols a client offers over TLS, read from its first message.
+    async fn offered(client: reqwest::Client) -> (bool, bool) {
+        use tokio::io::AsyncReadExt;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let url = format!("https://{}/", listener.local_addr().unwrap());
+        let request = tokio::spawn(client.get(url).send());
+        let (mut socket, _) = tokio::time::timeout(LIMIT, listener.accept()).await.unwrap().unwrap();
+        let mut head = [0; 5];
+        socket.read_exact(&mut head).await.unwrap();
+        let mut hello = vec![0; usize::from(u16::from_be_bytes([head[3], head[4]]))];
+        socket.read_exact(&mut hello).await.unwrap();
+        request.abort();
+        let holds = |part: &[u8]| hello.windows(part.len()).any(|w| w == part);
+        (holds(b"\x08http/1.1"), holds(b"\x02h2"))
+    }
+
+    #[tokio::test]
+    async fn only_google_speaks_http2() {
+        assert_eq!(offered(crate::http_client().unwrap()).await, (true, false));
+        let tts = google_tts(String::new());
+        assert_eq!(offered(tts.google.unwrap().client()).await, (false, true));
     }
 }

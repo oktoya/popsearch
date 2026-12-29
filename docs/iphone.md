@@ -467,8 +467,7 @@ POPSEARCH_GOOGLE_TTS_KEY=<API 키>
 | 묶음 | 목소리 |
 |---|---|
 | Azure | `Hyunsu`(남), `SoonBok`(여) |
-| Google (Chirp 3 HD, 여) | Achernar, Aoede, Autonoe, Callirrhoe, Despina, Erinome, Gacrux, Kore, Laomedeia, Leda, Pulcherrima, Sulafat, Vindemiatrix, Zephyr |
-| Google (Chirp 3 HD, 남) | Achird, Algenib, Algieba, Alnilam, Charon, Enceladus, Fenrir, Iapetus, Orus, Puck, Rasalgethi, Sadachbia, Sadaltager, Schedar, Umbriel, Zubenelgenubi |
+| Google (Chirp 3 HD) | `Erinome`(여), `Zubenelgenubi`(남) |
 
 옆의 **미리 듣기**를 누르면 고른 목소리와 속도로 짧은 글을 읽어 줍니다(다시 누르면 `그만`). 끝난 뒤에 첫 소리까지 걸린 시간이 작게 보이므로 비교할 수 있습니다.
 

@@ -261,12 +261,36 @@ pub fn stop_note(text: &str) -> String {
 
 const VOICE_OPEN: &str = "<popsearch-voice>";
 const VOICE_CLOSE: &str = "</popsearch-voice>";
+/// A first sentence shorter than this waits for the next one.
+const SHORT_CHARS: usize = 12;
 
 /// A part of the answer: shown, or only read aloud.
 #[derive(Debug, PartialEq)]
 enum Piece {
     Text(String),
     Voice(String),
+    /// Finished sentences of the spoken version, while its block is still coming.
+    VoicePart(String),
+}
+
+/// The end of the last finished sentence of `text` (as `sentences()` in `src/speak.ts`) after
+/// its first `given` bytes, which have been passed on; `given` if there is none to pass on.
+fn finished_end(text: &str, given: usize) -> usize {
+    let (mut end, mut count, mut after_mark) = (0, 0, false);
+    for (i, c) in text.char_indices() {
+        if c == '\n' || (after_mark && c.is_whitespace()) {
+            let cut = text[..i].trim_end().len();
+            if cut > end {
+                end = cut;
+                count += 1;
+            }
+        }
+        after_mark = matches!(c, '.' | '!' | '?' | '。' | '…');
+    }
+    if given == 0 && count == 1 && text[..end].chars().count() < SHORT_CHARS {
+        return 0;
+    }
+    end.max(given)
 }
 
 /// Separates the spoken version from the text deltas of a turn.
@@ -281,6 +305,8 @@ struct VoiceSplit {
     taken: bool,
     /// Text of the first block, unless empty.
     voice: Option<String>,
+    /// Bytes of the first block, without its leading whitespace, given as parts.
+    given: usize,
     shown: bool,
     skip_space: bool,
 }
@@ -294,6 +320,14 @@ impl VoiceSplit {
             if let Some(block) = self.block.as_mut() {
                 block.push_str(&buf);
                 let Some(end) = block.find(VOICE_CLOSE) else {
+                    if !self.taken {
+                        let text = block.trim_start();
+                        let end = finished_end(text, self.given);
+                        if end > self.given {
+                            pieces.push(Piece::VoicePart(text[self.given..end].to_string()));
+                            self.given = end;
+                        }
+                    }
                     break;
                 };
                 buf = block.split_off(end + VOICE_CLOSE.len());
@@ -427,7 +461,11 @@ fn emit_pieces(out: &mut Output, pieces: Vec<Piece>, with_voice: bool, emit: &Em
                 emit_status_null(out, emit);
                 emit("popsearch://voice", serde_json::json!({ "text": text }));
             }
-            Piece::Voice(_) => {}
+            Piece::VoicePart(text) if with_voice => {
+                emit_status_null(out, emit);
+                emit("popsearch://voice-part", serde_json::json!({ "text": text }));
+            }
+            Piece::Voice(_) | Piece::VoicePart(_) => {}
         }
     }
 }
@@ -1124,6 +1162,77 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    /// The voice parts and the voice text of a turn of these deltas.
+    fn parts(deltas: &[&str]) -> (Vec<String>, String) {
+        let lines: Vec<String> = deltas.iter().map(|d| delta(d)).collect();
+        let mut lines: Vec<Option<&str>> = lines.iter().map(|l| Some(l.as_str())).collect();
+        lines.push(Some(DONE));
+        let (mut parts, mut voice) = (Vec::new(), String::new());
+        for (name, payload) in run(&flying(), &lines, false) {
+            let text = payload["text"].as_str().unwrap_or_default().to_string();
+            match name.as_str() {
+                "voice-part" => {
+                    assert!(voice.is_empty(), "a part after the voice");
+                    parts.push(text);
+                }
+                "voice" => voice = text,
+                _ => {}
+            }
+        }
+        (parts, voice)
+    }
+
+    #[test]
+    fn voice_parts_are_finished_sentences() {
+        let given = |deltas: &[&str]| parts(deltas).0;
+        assert_eq!(
+            given(&["<popsearch-voice>\n첫 문장은 이만큼 깁니다. ", "둘째. 셋째! 넷", "째\n\n다섯…", " 끝"]),
+            ["첫 문장은 이만큼 깁니다.", " 둘째. 셋째!", " 넷째", "\n\n다섯…"]
+        );
+        // A short first sentence waits for the next one.
+        assert_eq!(given(&["<popsearch-voice>네. ", "둘째", "입니다。 ", "셋"]), ["네. 둘째입니다。"]);
+        assert_eq!(given(&["<popsearch-voice>네.\n\n  "]), Vec::<String>::new());
+        // No end of a sentence without whitespace after its mark.
+        assert_eq!(given(&["<popsearch-voice>원주율은 대략 3.", "14입니다."]), Vec::<String>::new());
+        // Only the first block, and nothing of a block that has ended.
+        assert_eq!(given(&["<popsearch-voice>첫 문장은 이만큼 깁니다. </popsearch-voice>"]), Vec::<String>::new());
+        let second = ["<popsearch-voice>a</popsearch-voice>x<popsearch-voice>첫 문장은 이만큼 깁니다. ", "y"];
+        assert_eq!(given(&second), Vec::<String>::new());
+    }
+
+    #[test]
+    fn voice_parts_cut_anywhere_are_a_prefix_of_the_voice() {
+        let full = "<popsearch-voice> \n네. 둘째 문장입니다. 셋째?  \n\n넷째 3.5… 다섯 </popsearch-voice>답";
+        let spoken = "네. 둘째 문장입니다. 셋째?  \n\n넷째 3.5… 다섯";
+        let cuts: Vec<usize> = (0..=full.len()).filter(|&i| full.is_char_boundary(i)).collect();
+        for (n, &i) in cuts.iter().enumerate() {
+            for &j in &cuts[n..] {
+                let (given, voice) = parts(&[&full[..i], &full[i..j], &full[j..]]);
+                assert_eq!(voice, spoken, "cut at {i} and {j}");
+                assert!(spoken.starts_with(&given.concat()), "cut at {i} and {j}: {given:?}");
+                if let Some(first) = given.first() {
+                    assert!(first.starts_with("네. 둘째 문장입니다."), "cut at {i} and {j}: {given:?}");
+                }
+            }
+        }
+        let chars: Vec<String> = full.chars().map(String::from).collect();
+        let chars: Vec<&str> = chars.iter().map(String::as_str).collect();
+        assert_eq!(parts(&chars).0, ["네. 둘째 문장입니다.", " 셋째?", "  \n\n넷째 3.5…"]);
+    }
+
+    #[test]
+    fn no_voice_parts_around_a_stop() {
+        let a = delta("<popsearch-voice>첫 문장은 ");
+        let b = delta("이만큼 깁니다. 둘째");
+        for lines in [
+            [Some(a.as_str()), None, Some(&b), Some(INTERRUPTED)],
+            [Some(a.as_str()), None, Some(&b), Some(DONE)],
+        ] {
+            let events = run(&flying(), &lines, false);
+            assert!(events.iter().all(|(name, _)| name != "voice-part"), "{events:?}");
         }
     }
 
