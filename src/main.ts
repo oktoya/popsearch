@@ -10,6 +10,7 @@ import { normalizeFences, modelDisplayName } from "./export";
 import { initHistoryPanel, type ConversationDetail } from "./history";
 import { IS_WEB } from "./platform";
 import { initWeb, type WebBar } from "./web/init";
+import { playChime } from "./web/chime";
 import { speak, stopSpeaking, isSpeaking, speechOutputSupported, unlockSpeech } from "./speak";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
@@ -158,6 +159,8 @@ let pendingSave: {
   stopping?: boolean;
   // Web CLI only: the "ask" request, which a stop must not overtake.
   asked?: Promise<void>;
+  // Web only: asked by voice, so its end is told with a chime.
+  spoken?: boolean;
 } | null = null;
 
 // An answer is in progress: the input stays usable, only sending waits.
@@ -182,6 +185,8 @@ interface Voice {
 let currentVoice: Voice | null = null;
 // The one being read now.
 let readingVoice: Voice | null = null;
+// Web only: a spoken turn has ended; the chime waits for the reading.
+let chimeAfterReading = false;
 
 function markListenButton(voice: Voice) {
   if (voice.button) voice.button.textContent = voice === readingVoice ? "■ 그만" : "🔊 듣기";
@@ -192,6 +197,9 @@ function stopReading() {
   if (!voice) return;
   // Cleared first: this end is not one "by itself".
   readingVoice = null;
+  // A stopped reading has no chime, now or when its answer ends.
+  chimeAfterReading = false;
+  if (pendingSave) pendingSave.spoken = false;
   stopSpeaking();
   markListenButton(voice);
   webBar?.refresh();
@@ -209,8 +217,24 @@ function readVoice(voice: Voice) {
     answerEndedAt = performance.now();
     markListenButton(voice);
     webBar?.refresh();
+    if (chimeAfterReading) {
+      chimeAfterReading = false;
+      playEndChime();
+    }
   });
   webBar?.refresh();
+}
+
+// Dropped, not postponed, while the mic listens: it would mix into it.
+function playEndChime() {
+  if (!webBar?.isListening()) playChime();
+}
+
+// Web only: the chime for a spoken turn that has ended by itself.
+function chimeForEnd(save: typeof pendingSave) {
+  if (!IS_WEB || !save?.spoken || save.stopping) return;
+  if (readingVoice) chimeAfterReading = true;
+  else playEndChime();
 }
 
 function addListenButton(actions: HTMLElement, voice: Voice) {
@@ -979,6 +1003,8 @@ function finishAnswer(focus: boolean) {
 }
 
 function send(text: string, model: ModelKey, toggleWeb = false) {
+  // Asked before the input is cleared.
+  const spoken = IS_WEB && (webBar?.takeDictated() ?? false);
   if (IS_WEB) webBar?.abortListening();
   stopReading();
   const web = toggleWeb ? !webSearchOn() : webSearchOn();
@@ -1009,6 +1035,7 @@ function send(text: string, model: ModelKey, toggleWeb = false) {
     imageCount: thumbs.length,
     fileNames,
     ctxKey,
+    spoken,
   };
   appendTurn(q, model, web);
   input.value = "";
@@ -1312,6 +1339,7 @@ async function onDone(sources: Source[] = [], modelId?: string | null, savedId?:
   }
   const save = pendingSave;
   pendingSave = null;
+  chimeForEnd(save);
   if (save) {
     const meta = currentAnswer?.previousElementSibling;
     if (meta?.classList.contains("answer-meta")) {
@@ -1343,8 +1371,10 @@ async function onDone(sources: Source[] = [], modelId?: string | null, savedId?:
 function onError(message: string) {
   showStatus(null);
   cancelPendingRender();
-  const resumed = pendingSave?.resumed;
+  const save = pendingSave;
+  const resumed = save?.resumed;
   pendingSave = null;
+  chimeForEnd(save);
   if (currentAnswer) {
     currentRaw = "";
     if (settings.provider !== "api" && isAuthError(message)) {

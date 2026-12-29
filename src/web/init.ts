@@ -1,8 +1,11 @@
 // Web-only UI: bar layout and buttons, camera, voice input, pages and the "#q=" URL fragment.
 import type { ModelKey } from "../provider_api";
+import { unlockSpeech } from "../speak";
 import { initCamera } from "./camera";
+import { chimeEnabled, playChime, setChimeEnabled, unlockChime } from "./chime";
 import { initInbox } from "./inbox";
 import { initPaste } from "./paste";
+import { endsWithReadRequest } from "./read_request";
 import {
   abortSpeech,
   speechSupported,
@@ -50,6 +53,8 @@ export interface WebBar {
   abortListening: () => void;
   // Whether the mic session is on (starting or hearing).
   isListening: () => boolean;
+  // Whether the input's text came from the mic; asked once, when it is sent.
+  takeDictated: () => boolean;
 }
 
 const SPEECH_DENIED = "마이크 또는 음성 인식 권한이 필요합니다. Safari 설정에서 허용하세요.";
@@ -91,6 +96,8 @@ const GLOBE_SHAPES: Shape[] = [
 const MAX_QUESTION_CHARS = 8000;
 // Just after an answer ends, a tap meant to stop it must not send.
 const ANSWER_END_GUARD_MS = 500;
+// A dictated request to read aloud is sent after this long without new text.
+const AUTO_SEND_MS = 1500;
 const FRAGMENT_MODELS: Record<string, ModelKey> = { h: "haiku", s: "sonnet", o: "opus" };
 
 // Decodes what it can; malformed sequences stay as they are, "+" stays "+".
@@ -158,6 +165,30 @@ function barButton(id: string, content: string | Node, title: string, onClick: (
   return button;
 }
 
+// The "알림 소리" rows of the settings.
+function initChimeSetting() {
+  const row = document.createElement("div");
+  row.className = "setting-row";
+  const label = document.createElement("label");
+  const box = document.createElement("input");
+  box.id = "web-chime";
+  box.type = "checkbox";
+  box.checked = chimeEnabled();
+  box.addEventListener("change", () => {
+    setChimeEnabled(box.checked);
+    if (!box.checked) return;
+    // A sample.
+    unlockChime();
+    playChime();
+  });
+  label.append(box, " 알림 소리");
+  row.append(label);
+  const note = document.createElement("div");
+  note.className = "setting-msg setting-note";
+  note.textContent = "마이크가 준비되거나 말로 물은 답이 끝나면 띠딩 소리가 납니다";
+  document.getElementById("settings")!.append(row, note);
+}
+
 // The mic and the send button at the right end of the first bar row.
 function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebBar {
   const input = document.getElementById("query") as HTMLTextAreaElement;
@@ -173,8 +204,15 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
   let wasReading = false;
   let answerEndedAt = -Infinity;
   const justAnswered = () => performance.now() - answerEndedAt < ANSWER_END_GUARD_MS;
+  // Whether the input's text came from the mic.
+  let dictated = false;
+  // Set while a dictated request to read aloud is about to be sent.
+  let autoSendTimer = 0;
+  // The listening was stopped by a tap: its last words send nothing.
+  let stoppedByTap = false;
 
   function refresh() {
+    if (input.value === "") dictated = false;
     const hasContent = input.value.trim() !== "" || actions.hasAttachments();
     micButton.hidden = !(listening || (supported && actions.hasMicDevice()));
     const answering = actions.answering();
@@ -206,6 +244,7 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
     if (stopLabel || justAnswered()) e.preventDefault();
   });
   sendButton.addEventListener("click", () => {
+    unlockChime();
     if (stopLabel) actions.stopAnswer();
     else if (!justAnswered() && !input.disabled) actions.submit();
   });
@@ -230,16 +269,38 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
     if (!listening || ready) return;
     ready = true;
     markButton();
+    playChime();
+  }
+
+  function cancelAutoSend() {
+    clearTimeout(autoSendTimer);
+  }
+
+  // Each new text starts the wait again; it goes on after the recognition has ended.
+  function scheduleAutoSend() {
+    cancelAutoSend();
+    const text = input.value;
+    if (stoppedByTap || !endsWithReadRequest(text)) return;
+    autoSendTimer = window.setTimeout(() => {
+      if (input.value === text && !input.disabled && !actions.answering()) actions.submit();
+    }, AUTO_SEND_MS);
   }
 
   function abortListening() {
+    // Also after the recognition has ended: a send may still be waiting.
+    cancelAutoSend();
     if (!listening) return;
     abortSpeech();
     setListening(false);
   }
 
   function startListening() {
+    cancelAutoSend();
+    stoppedByTap = false;
     actions.stopReading();
+    // Still inside the tap: the answer may be sent and read without another one.
+    unlockSpeech();
+    unlockChime();
     const before = input.value;
     const separator = before === "" || /\s$/.test(before) ? "" : " ";
     const started = startSpeech({
@@ -248,12 +309,17 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
         // For a browser that never reports the start of the sound.
         markReady();
         const heard = text.trimStart();
-        input.value = heard === "" ? before : before + separator + heard;
+        const next = heard === "" ? before : before + separator + heard;
+        const changed = next !== input.value;
+        input.value = next;
+        if (heard !== "") dictated = true;
         actions.autoGrow();
         input.scrollTop = input.scrollHeight;
+        if (changed) scheduleAutoSend();
       },
       onEnd: () => setListening(false),
       onError: (code) => {
+        cancelAutoSend();
         setListening(false);
         if (SPEECH_ERRORS[code]) actions.showError(SPEECH_ERRORS[code]);
       },
@@ -264,8 +330,11 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
   // Keeps the focus (and the on-screen keyboard) as it is.
   micButton.addEventListener("mousedown", (e) => e.preventDefault());
   micButton.addEventListener("click", () => {
-    if (listening) stopSpeech();
-    else if (!input.disabled) startListening();
+    if (listening) {
+      stoppedByTap = true;
+      cancelAutoSend();
+      stopSpeech();
+    } else if (!input.disabled) startListening();
   });
 
   // Fired by the user's typing only: what they typed stays.
@@ -283,7 +352,12 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
   window.addEventListener("pagehide", abortListening);
 
   setListening(false);
-  return { refresh, abortListening, isListening: () => listening };
+  function takeDictated() {
+    const was = dictated;
+    dictated = false;
+    return was;
+  }
+  return { refresh, abortListening, isListening: () => listening, takeDictated };
 }
 
 // The web search switch at the right end of the thin line.
@@ -372,6 +446,8 @@ export function initWeb(actions: WebActions): WebBar {
   hideRow("hotkey", false);
   hideRow("capture-selection", true);
   hideRow("autostart", true);
+  // Above the server update row.
+  initChimeSetting();
   initUpdate();
 
   const picker = document.createElement("input");
@@ -435,6 +511,7 @@ export function initWeb(actions: WebActions): WebBar {
     },
     abortListening: voice.abortListening,
     isListening: voice.isListening,
+    takeDictated: voice.takeDictated,
   };
 
   // A newer fragment replaces one that is still starting its conversation.
