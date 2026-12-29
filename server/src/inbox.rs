@@ -3,6 +3,8 @@
 
 use std::borrow::Cow;
 use std::collections::VecDeque;
+use std::io::Read;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, ToSocketAddrs};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
@@ -29,6 +31,9 @@ const FILENAME_HEADER: &str = "x-popsearch-filename";
 
 const BAD_REQUEST: &str = "요청이 너무 크거나 읽을 수 없습니다.";
 const EMPTY: &str = "보낼 내용이 없습니다.";
+
+const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
+const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
 
 #[derive(Debug)]
 pub enum Content {
@@ -57,6 +62,8 @@ struct Store {
 #[derive(Default)]
 pub struct Inbox {
     store: Mutex<Store>,
+    /// Lets links reach loopback and private addresses. Only tests turn it on.
+    allow_private: bool,
 }
 
 impl Inbox {
@@ -219,6 +226,27 @@ fn plain_extension(name: &str) -> Option<String> {
     plain.then_some(ext)
 }
 
+/// The content type without its parameters, in lower case.
+fn essence_of(content_type: &str) -> String {
+    content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase()
+}
+
+/// The content type as it may be shown and logged.
+fn shown_type(content_type: &str) -> String {
+    let shown: String =
+        essence_of(content_type).chars().filter(char::is_ascii_graphic).take(100).collect();
+    if shown.is_empty() { "없음".to_string() } else { shown }
+}
+
+/// The error for a file of no accepted type. Logs the type and the extension,
+/// never the name or the content.
+fn unsupported(content_type: &str, extension: Option<&str>) -> Cow<'static, str> {
+    let shown_type = shown_type(content_type);
+    let shown_ext = extension.map_or("확장자 없음".to_string(), |e| format!(".{e}"));
+    eprintln!("popsearch-server: inbox file rejected (type {shown_type}, extension {shown_ext})");
+    format!("지원하지 않는 파일 형식입니다 ({shown_type}, {shown_ext}).").into()
+}
+
 /// The name of a raw body sent without one.
 fn default_name(content_type: &str) -> String {
     let (stem, ext) = match classify(content_type, "") {
@@ -246,16 +274,8 @@ fn file_content(
     if data.is_empty() {
         return Ok(None);
     }
-    let essence = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+    let essence = essence_of(content_type);
     let extension = plain_extension(&name);
-    // For the error and the log: never the name or the content.
-    let shown_type: String = essence.chars().filter(char::is_ascii_graphic).take(100).collect();
-    let shown_type = if shown_type.is_empty() { "없음".to_string() } else { shown_type };
-    let shown_ext = extension.as_ref().map_or("확장자 없음".to_string(), |e| format!(".{e}"));
-    let rejected = |message: Cow<'static, str>| {
-        eprintln!("popsearch-server: inbox file rejected (type {shown_type}, extension {shown_ext})");
-        Err(message)
-    };
     let (kind, media_type) = match classify(content_type, &name) {
         Some(found) => found,
         None => {
@@ -272,13 +292,15 @@ fn file_content(
             {
                 return text_content(data);
             } else {
-                let message = format!("지원하지 않는 파일 형식입니다 ({shown_type}, {shown_ext}).");
-                return rejected(message.into());
+                return Err(unsupported(content_type, extension.as_deref()));
             }
         }
     };
     if data.len() > kind.limit() {
-        return rejected(kind.too_large().into());
+        let shown_type = shown_type(content_type);
+        let size = data.len();
+        eprintln!("popsearch-server: inbox file too large (type {shown_type}, {kind:?}, {size} bytes)");
+        return Err(kind.too_large().into());
     }
     let data = data.to_vec();
     Ok(Some((kind, Content::File { name, media_type, data })))
@@ -296,7 +318,178 @@ fn text_content(data: &[u8]) -> Result<Option<(Kind, Content)>, Cow<'static, str
     Ok(Some((Kind::Text, Content::Text(text.to_string()))))
 }
 
-async fn parse_multipart(request: Request) -> Result<Vec<(Kind, Content)>, Cow<'static, str>> {
+/// What a request holds, before links are followed.
+#[derive(Debug)]
+enum Parsed {
+    Ready(Kind, Content),
+    /// A text that is one http(s) address and nothing else.
+    Link(String),
+}
+
+fn ready((kind, content): (Kind, Content)) -> Parsed {
+    Parsed::Ready(kind, content)
+}
+
+fn is_single_url(text: &str) -> bool {
+    let lower = text.to_ascii_lowercase();
+    (lower.starts_with("http://") || lower.starts_with("https://"))
+        && !text.chars().any(|c| c.is_whitespace() || c.is_control())
+        && url::Url::parse(text).is_ok()
+}
+
+/// `None` for a blank text. A lone address becomes a link to follow.
+fn text_or_link(data: &[u8]) -> Result<Option<Parsed>, Cow<'static, str>> {
+    Ok(text_content(data)?.map(|(kind, content)| match content {
+        Content::Text(text) if is_single_url(text.trim()) => Parsed::Link(text.trim().to_string()),
+        content => Parsed::Ready(kind, content),
+    }))
+}
+
+/// The address of the page a Safari web archive holds.
+fn archive_url(data: &[u8]) -> Option<String> {
+    let archive = plist::Value::from_reader(std::io::Cursor::new(data)).ok()?;
+    let main = archive.as_dictionary()?.get("WebMainResource")?.as_dictionary()?;
+    let url = main.get("WebResourceURL")?.as_string()?;
+    Some(url.to_string())
+}
+
+/// A body that is not multipart is the shared item itself, whatever it is called.
+fn raw_body(
+    name: Option<String>,
+    content_type: &str,
+    data: &[u8],
+) -> Result<Option<Parsed>, Cow<'static, str>> {
+    let essence = essence_of(content_type);
+    let extension = name.as_deref().and_then(plain_extension);
+    if essence == "application/x-webarchive" || data.starts_with(b"bplist00") {
+        // A shared page means "this page": its address is not fetched.
+        return match archive_url(data) {
+            Some(url) => Ok(text_content(url.as_bytes())?.map(ready)),
+            None => Err(unsupported(content_type, extension.as_deref())),
+        };
+    }
+    let untyped = essence.is_empty() || essence == "application/octet-stream";
+    let reads_as_text = untyped
+        && extension.is_none()
+        && sniff(data).is_none()
+        && !data.contains(&0)
+        && std::str::from_utf8(data).is_ok();
+    if essence.starts_with("text/") || reads_as_text {
+        let text = std::str::from_utf8(data).map_err(|_| "텍스트를 읽을 수 없습니다.")?;
+        return text_or_link(text.trim().as_bytes());
+    }
+    let name = name.unwrap_or_else(|| default_name(content_type));
+    Ok(file_content(name, content_type, data)?.map(ready))
+}
+
+/// The picture a Google image result link points at.
+fn google_image(link: &str) -> Option<String> {
+    let url = url::Url::parse(link).ok()?;
+    if !url.host_str()?.contains("google.") || url.path() != "/imgres" {
+        return None;
+    }
+    let (_, target) = url.query_pairs().find(|(key, _)| key == "imgurl")?;
+    is_single_url(&target).then(|| target.into_owned())
+}
+
+fn is_public_v4(ip: Ipv4Addr) -> bool {
+    let [a, b, c, _] = ip.octets();
+    !(ip.is_loopback()
+        || ip.is_private()
+        || ip.is_link_local()
+        || ip.is_broadcast()
+        || ip.is_multicast()
+        || a == 0
+        || (a == 100 && (64..128).contains(&b))
+        || (a == 192 && b == 0 && c == 0)
+        || (a == 198 && (b == 18 || b == 19))
+        || a >= 240)
+}
+
+fn is_public_v6(ip: Ipv6Addr) -> bool {
+    let s = ip.segments();
+    let o = ip.octets();
+    // IPv4-mapped, NAT64 and 6to4 addresses are judged by the embedded IPv4.
+    if s[..6] == [0, 0, 0, 0, 0, 0xffff] || s[..6] == [0x64, 0xff9b, 0, 0, 0, 0] {
+        return is_public_v4(Ipv4Addr::new(o[12], o[13], o[14], o[15]));
+    }
+    if s[0] == 0x2002 {
+        return is_public_v4(Ipv4Addr::new(o[2], o[3], o[4], o[5]));
+    }
+    // Global unicast only: not loopback, link-local, unique-local or multicast.
+    (s[0] & 0xe000) == 0x2000
+}
+
+fn is_public_ip(ip: IpAddr) -> bool {
+    match ip {
+        IpAddr::V4(v4) => is_public_v4(v4),
+        IpAddr::V6(v6) => is_public_v6(v6),
+    }
+}
+
+fn resolve_public(netloc: &str) -> std::io::Result<Vec<SocketAddr>> {
+    let addrs: Vec<SocketAddr> =
+        netloc.to_socket_addrs()?.filter(|a| is_public_ip(a.ip())).collect();
+    if addrs.is_empty() {
+        return Err(std::io::Error::new(std::io::ErrorKind::PermissionDenied, "no public address"));
+    }
+    Ok(addrs)
+}
+
+/// The image name an address ends with, or a default one.
+fn url_image_name(url: &str, extension_of_type: &str) -> String {
+    let last = url::Url::parse(url)
+        .ok()
+        .and_then(|u| u.path_segments()?.next_back().map(str::to_string))
+        .map(|s| percent_encoding::percent_decode_str(&s).decode_utf8_lossy().into_owned())
+        .unwrap_or_default();
+    match extension(&last).as_str() {
+        "png" | "jpg" | "jpeg" | "gif" | "webp" | "heic" | "heif" | "avif" => last,
+        _ => format!("공유한 이미지.{extension_of_type}"),
+    }
+}
+
+/// Blocking. `None` when the address does not give an image of an accepted size.
+fn fetch_image(url: &str, allow_private: bool) -> Option<Content> {
+    let mut builder = ureq::AgentBuilder::new().timeout(FETCH_TIMEOUT);
+    if !allow_private {
+        // A proxy would do its own name resolution and bypass the address check.
+        builder = builder.try_proxy_from_env(false).resolver(resolve_public);
+    }
+    let response = builder.build().get(url).set("User-Agent", UA).call().ok()?;
+    let content_type = response.header("Content-Type").unwrap_or("").to_string();
+    let final_url = response.get_url().to_string();
+    let mut data = Vec::new();
+    let mut reader = response.into_reader().take(MAX_IMAGE_BYTES as u64 + 1);
+    reader.read_to_end(&mut data).ok()?;
+    if data.is_empty() || data.len() > MAX_IMAGE_BYTES {
+        return None;
+    }
+    let (media_type, ext) = match sniff(&data) {
+        Some((Kind::Image, media_type, ext)) => (media_type.to_string(), ext.to_string()),
+        _ => match classify(&content_type, "") {
+            Some((Kind::Image, media_type)) => {
+                let ext = default_name(&media_type).rsplit_once('.')?.1.to_string();
+                (media_type, ext)
+            }
+            _ => return None,
+        },
+    };
+    let name = url_image_name(&final_url, &ext);
+    Some(Content::File { name, media_type, data })
+}
+
+/// The image behind a link, or the link itself as text.
+async fn follow(link: String, allow_private: bool) -> (Kind, Content) {
+    let target = google_image(&link).unwrap_or_else(|| link.clone());
+    let image = tokio::task::spawn_blocking(move || fetch_image(&target, allow_private)).await;
+    match image.ok().flatten() {
+        Some(content) => (Kind::Image, content),
+        None => (Kind::Text, Content::Text(link)),
+    }
+}
+
+async fn parse_multipart(request: Request) -> Result<Vec<Parsed>, Cow<'static, str>> {
     let mut multipart = Multipart::from_request(request, &()).await.map_err(|_| BAD_REQUEST)?;
     let mut parsed = Vec::new();
     while let Some(field) = multipart.next_field().await.map_err(|_| BAD_REQUEST)? {
@@ -309,9 +502,9 @@ async fn parse_multipart(request: Request) -> Result<Vec<(Kind, Content)>, Cow<'
                     .to_string();
                 let content_type = field.content_type().unwrap_or("").to_string();
                 let data = field.bytes().await.map_err(|_| BAD_REQUEST)?;
-                file_content(name, &content_type, &data)?
+                file_content(name, &content_type, &data)?.map(ready)
             }
-            Some("text") => text_content(&field.bytes().await.map_err(|_| BAD_REQUEST)?)?,
+            Some("text") => text_or_link(&field.bytes().await.map_err(|_| BAD_REQUEST)?)?,
             _ => None,
         };
         parsed.extend(content);
@@ -323,30 +516,25 @@ async fn parse_multipart(request: Request) -> Result<Vec<(Kind, Content)>, Cow<'
     Ok(parsed)
 }
 
-async fn parse(request: Request) -> Result<Vec<(Kind, Content)>, Cow<'static, str>> {
+async fn parse(request: Request) -> Result<Vec<Parsed>, Cow<'static, str>> {
     let headers: HeaderMap = request.headers().clone();
     let content_type = headers
         .get(header::CONTENT_TYPE)
         .and_then(|v| v.to_str().ok())
         .unwrap_or("")
         .to_string();
-    let essence = content_type.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
-    if essence == "multipart/form-data" {
+    if essence_of(&content_type) == "multipart/form-data" {
         return parse_multipart(request).await;
     }
     let data = Bytes::from_request(request, &()).await.map_err(|_| BAD_REQUEST)?;
     if data.is_empty() {
         return Err(EMPTY.into());
     }
-    if essence == "text/plain" {
-        return Ok(text_content(&data)?.into_iter().collect());
-    }
     let name = headers
         .get(FILENAME_HEADER)
         .map(|v| percent_encoding::percent_decode(v.as_bytes()).decode_utf8_lossy().into_owned())
-        .filter(|n| !n.is_empty())
-        .unwrap_or_else(|| default_name(&content_type));
-    Ok(file_content(name, &content_type, &data)?.into_iter().collect())
+        .filter(|n| !n.is_empty());
+    Ok(raw_body(name, &content_type, &data)?.into_iter().collect())
 }
 
 fn failure(message: &str) -> Response {
@@ -356,16 +544,31 @@ fn failure(message: &str) -> Response {
 
 /// `POST /api/inbox`. All of a request is stored, or nothing of it.
 pub async fn receive(State(app): State<Arc<App>>, request: Request) -> Response {
+    let content_type = request.headers().get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok());
+    let content_type = shown_type(content_type.unwrap_or(""));
     let parsed = match parse(request).await {
         Ok(parsed) if parsed.is_empty() => return failure(EMPTY),
         Ok(parsed) => parsed,
         Err(message) => return failure(&message),
     };
     let count = parsed.len();
+    let mut items = Vec::with_capacity(count);
+    for item in parsed {
+        items.push(match item {
+            Parsed::Ready(kind, content) => (kind, content),
+            Parsed::Link(link) => follow(link, app.inbox.allow_private).await,
+        });
+    }
     let now = Instant::now();
-    for (kind, content) in parsed {
+    for (kind, content) in items {
+        let size = match &content {
+            Content::File { data, .. } => data.len(),
+            Content::Text(text) => text.len(),
+        };
         let id = app.inbox.add(content, now);
-        eprintln!("popsearch-server: inbox item {id} stored ({kind:?})");
+        eprintln!(
+            "popsearch-server: inbox item {id} stored (type {content_type}, {kind:?}, {size} bytes)"
+        );
     }
     app.service.hub.broadcast("inbox", Value::Null);
     Json(json!({ "ok": true, "count": count })).into_response()
@@ -477,6 +680,10 @@ mod tests {
     }
 
     async fn serve(data: &Data) -> (Arc<App>, String) {
+        serve_inbox(data, Inbox::default()).await
+    }
+
+    async fn serve_inbox(data: &Data, inbox: Inbox) -> (Arc<App>, String) {
         let settings = crate::settings::Store::new(data.0.join("settings.json"));
         let records = data.records();
         let app = Arc::new(App {
@@ -489,7 +696,7 @@ mod tests {
             upstream: String::new(),
             static_dir: data.0.clone(),
             update_dir: None,
-            inbox: Inbox::default(),
+            inbox,
             shutdown: tokio::sync::watch::channel(false).1,
             boot: String::new(),
         });
@@ -517,7 +724,7 @@ mod tests {
             Man\r\n\
             --B\r\n\
             Content-Disposition: form-data; name=\"text\"\r\n\r\n\
-            https://example.com/\r\n\
+            http://10.0.0.1/\r\n\
             --B--\r\n";
         let request = || {
             reqwest::Client::new()
@@ -536,7 +743,7 @@ mod tests {
             taken,
             [
                 json!({ "kind": "file", "name": "사진.png", "mediaType": "image/png", "data": "TWFu" }),
-                json!({ "kind": "text", "text": "https://example.com/" }),
+                json!({ "kind": "text", "text": "http://10.0.0.1/" }),
             ]
         );
         let events = app.service.hub.events_after("page", 0);
@@ -629,6 +836,157 @@ mod tests {
             assert_eq!((status, &reply["ok"]), (400, &json!(false)));
             assert!(reply["error"].is_string());
         }
+        assert_eq!(app.inbox.count(Instant::now()), 0);
+    }
+
+    /// A request as the shortcut sends one; `None` sends no content type.
+    fn shortcut(url: &str, content_type: Option<&str>) -> reqwest::RequestBuilder {
+        let request = reqwest::Client::new().post(url).header(crate::CLIENT_HEADER, "shortcut");
+        match content_type {
+            Some(content_type) => request.header("content-type", content_type),
+            None => request,
+        }
+    }
+
+    fn taken(app: &App) -> Vec<Value> {
+        app.inbox.take(Instant::now()).into_iter().map(to_json).collect()
+    }
+
+    #[tokio::test]
+    async fn raw_texts() {
+        let data = Data::new();
+        let (app, url) = serve(&data).await;
+        for (content_type, body) in [
+            (Some("text/plain"), " 첫 줄\n둘째 \n"),
+            (None, "타입 없는 글"),
+            (Some("application/octet-stream"), "보기 https://example.com/ 끝"),
+            (Some("text/uri-list"), "http://192.168.0.1/a.png\r\n"),
+        ] {
+            let (status, _) = send(shortcut(&url, content_type).body(body)).await;
+            assert_eq!(status, 200, "{body}");
+        }
+        assert_eq!(
+            texts(app.inbox.take(Instant::now())),
+            [
+                "첫 줄\n둘째",
+                "타입 없는 글",
+                "보기 https://example.com/ 끝",
+                "http://192.168.0.1/a.png",
+            ]
+        );
+    }
+
+    /// Serves an image and a page on loopback.
+    async fn site() -> String {
+        use axum::routing::get;
+        let image = || async { ([(header::CONTENT_TYPE, "image/png")], &b"\x89PNG"[..]) };
+        let page = || async { ([(header::CONTENT_TYPE, "text/html")], "<html></html>") };
+        let router = axum::Router::new()
+            .route("/dir/cat.png", get(image))
+            .route("/noname", get(image))
+            .route("/page", get(page));
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        tokio::spawn(axum::serve(listener, router).into_future());
+        base
+    }
+
+    #[tokio::test]
+    async fn links_are_followed() {
+        let data = Data::new();
+        let inbox = Inbox { allow_private: true, ..Inbox::default() };
+        let (app, url) = serve_inbox(&data, inbox).await;
+        let base = site().await;
+        for path in ["/dir/cat.png?w=1", "/noname", "/page", "/missing.png"] {
+            let body = format!("{base}{path}\n");
+            assert_eq!(send(shortcut(&url, Some("text/plain")).body(body)).await.0, 200);
+        }
+        let file = |name: &str| {
+            json!({ "kind": "file", "name": name, "mediaType": "image/png", "data": "iVBORw==" })
+        };
+        let text = |path: &str| json!({ "kind": "text", "text": format!("{base}{path}") });
+        assert_eq!(
+            taken(&app),
+            [file("cat.png"), file("공유한 이미지.png"), text("/page"), text("/missing.png")]
+        );
+
+        // The multipart text field goes the same way.
+        let body = format!(
+            "--B\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n{base}/noname\r\n--B--\r\n"
+        );
+        let request = shortcut(&url, Some("multipart/form-data; boundary=B")).body(body);
+        assert_eq!(send(request).await.0, 200);
+        assert_eq!(taken(&app), [file("공유한 이미지.png")]);
+    }
+
+    #[tokio::test]
+    async fn links_to_private_addresses_are_not_fetched() {
+        let data = Data::new();
+        let (app, url) = serve(&data).await;
+        let link = format!("{}/dir/cat.png", site().await);
+        let request = shortcut(&url, Some("text/plain")).body(link.clone());
+        assert_eq!(send(request).await.0, 200);
+        assert_eq!(texts(app.inbox.take(Instant::now())), [link]);
+    }
+
+    #[test]
+    fn google_image_links() {
+        assert_eq!(
+            google_image(
+                "https://www.google.co.kr/imgres?q=a&imgurl=https%3A%2F%2Fexample.com%2Fa%2520b.jpg%3Fw%3D1&x=2"
+            )
+            .as_deref(),
+            Some("https://example.com/a%20b.jpg?w=1")
+        );
+        for other in [
+            "https://www.google.com/search?imgurl=https%3A%2F%2Fexample.com%2Fa.jpg",
+            "https://example.com/imgres?imgurl=https%3A%2F%2Fexample.com%2Fa.jpg",
+            "https://www.google.com/imgres?imgurl=file%3A%2F%2F%2Fetc",
+            "https://www.google.com/imgres",
+        ] {
+            assert_eq!(google_image(other), None, "{other}");
+        }
+    }
+
+    #[test]
+    fn private_addresses_are_refused() {
+        for ip in [
+            "127.0.0.1", "10.0.0.1", "172.16.0.1", "192.168.1.1", "169.254.1.1", "100.64.0.1",
+            "0.0.0.0", "::1", "::", "fe80::1", "fc00::1", "fd12::1", "::ffff:192.168.0.1",
+            "64:ff9b::a00:1", "2002:c0a8:1::1", "ff02::1",
+        ] {
+            assert!(!is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+        for ip in ["8.8.8.8", "93.184.216.34", "2606:4700::1111", "::ffff:8.8.8.8"] {
+            assert!(is_public_ip(ip.parse().unwrap()), "{ip}");
+        }
+    }
+
+    #[tokio::test]
+    async fn web_archives() {
+        let data = Data::new();
+        let (app, url) = serve(&data).await;
+        let mut main = plist::Dictionary::new();
+        main.insert("WebResourceURL".into(), "https://example.com/page".into());
+        let mut root = plist::Dictionary::new();
+        root.insert("WebMainResource".into(), plist::Value::Dictionary(main));
+        let mut archive = Vec::new();
+        plist::Value::Dictionary(root).to_writer_binary(&mut archive).unwrap();
+
+        for content_type in [Some("application/x-webarchive"), Some("application/octet-stream"), None]
+        {
+            let request = shortcut(&url, content_type).body(archive.clone());
+            assert_eq!(send(request).await.0, 200);
+        }
+        assert_eq!(texts(app.inbox.take(Instant::now())), ["https://example.com/page"; 3]);
+
+        let request = shortcut(&url, Some("application/x-webarchive")).body("bplist00broken");
+        let (status, reply) = send(request).await;
+        assert_eq!(status, 400);
+        assert_eq!(
+            reply["error"],
+            "지원하지 않는 파일 형식입니다 (application/x-webarchive, 확장자 없음)."
+        );
         assert_eq!(app.inbox.count(Instant::now()), 0);
     }
 }

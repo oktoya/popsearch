@@ -137,7 +137,10 @@ Dockerfile, compose.yaml, .env.example  NAS 배포
 
 ### 공유 받은 편지함
 아이폰 공유 메뉴의 단축어가 올린 것을 화면의 첨부·입력창에 넣는다(`server/src/inbox.rs`, `src/web/inbox.ts`, 웹에만 있음). 설치는 [docs/iphone.md](docs/iphone.md) 5-6.
-- 엔드포인트: `POST /api/inbox`. `multipart/form-data`의 `file`·`text` 필드(개수·순서 자유), 또는 `text/plain` 본문(글 하나), 또는 받는 파일 형식의 본문(파일 하나, 이름은 `x-popsearch-filename` 헤더를 퍼센트 디코드). 성공은 `{"ok":true,"count":n}`, 실패는 400 `{"ok":false,"error"}`이며 하나라도 거부되면 아무것도 저장하지 않는다. 형식은 Content-Type과 확장자로 정하고, 둘 다로 알 수 없으면 파일 앞부분(PNG·JPEG·GIF·WebP·HEIC·AVIF·PDF)을 보고 알맞은 확장자를 붙인다. 그것도 아닌데 Content-Type과 확장자가 없는 UTF-8(NUL 없음)은 글로 받는다. 거부한 파일은 오류 메시지와 로그에 받은 Content-Type·확장자를 적는다. 저장하면 모든 페이지에 SSE `inbox` 이벤트를 보낸다.
+- 엔드포인트: `POST /api/inbox`. `multipart/form-data`의 `file`·`text` 필드(개수·순서 자유), 또는 그 밖의 본문(항목 하나를 그대로. 단축어가 쓰는 방식. 파일 이름은 `x-popsearch-filename` 헤더를 퍼센트 디코드). 성공은 `{"ok":true,"count":n}`, 실패는 400 `{"ok":false,"error"}`이며 하나라도 거부되면 아무것도 저장하지 않는다. 형식은 Content-Type과 확장자로 정하고, 둘 다로 알 수 없으면 파일 앞부분(PNG·JPEG·GIF·WebP·HEIC·AVIF·PDF)을 보고 알맞은 확장자를 붙인다. 그것도 아닌데 Content-Type과 확장자가 없는 UTF-8(NUL 없음)은 글로 받는다. 거부한 파일은 오류 메시지와 로그에 받은 Content-Type·확장자를 적는다. 저장하면 모든 페이지에 SSE `inbox` 이벤트를 보낸다.
+- multipart가 아닌 본문: `text/*`이거나, Content-Type이 없거나 `application/octet-stream`이면서 파일 이름 확장자와 알려진 앞부분이 없는 UTF-8(NUL 없음)은 글로 보고 앞뒤 공백을 지운다. `application/x-webarchive`이거나 `bplist00`으로 시작하면 plist의 `WebMainResource` → `WebResourceURL`을 글로 저장한다(내려받지 않음, 읽지 못하면 형식 오류). 나머지는 위의 파일 판별을 거친다.
+- 주소 처리: 원본 본문이나 multipart `text`의 글이 http(s) 주소 하나뿐이면 서버가 내려받는다. 구글 `/imgres` 링크는 `imgurl`을 대상으로 한다. 제한 8초, 리다이렉트 따름, 20MiB까지. 응답이 이미지(Content-Type 또는 앞부분)면 파일로 저장하고(이름은 주소의 마지막 부분에 이미지 확장자가 있으면 그것, 아니면 `공유한 이미지.<확장자>`), 그 밖(HTML·실패 포함)은 원래 주소를 글로 저장한다.
+- SSRF 방지: 루프백·사설·링크 로컬·유니크 로컬 등 공인이 아닌 주소로 풀리는 대상은 리다이렉트를 포함해 접속하지 않으며, 환경 변수의 프록시를 쓰지 않는다. 로그에는 Content-Type·종류·크기만 적는다.
 - 인증: 다른 `/api/*`와 같이 `X-PopSearch-Client` 헤더와 Access JWT 검사를 거친다. 단축어는 Safari 로그인을 못 쓰므로 Access 서비스 토큰(`CF-Access-Client-Id`·`CF-Access-Client-Secret`, Service Auth 정책)을 쓴다.
 - 제한: 최대 5개(넘치면 오래된 것부터 버림), 10분이 지나면 삭제(접근할 때와 30초마다), 이미지(AVIF 포함) 20MB, PDF 25MB, 텍스트 파일 2MB, docx/xlsx/pptx/hwpx 25MB, 글 100,000자. 서버 메모리에만 두고 디스크나 로그에 내용·파일명을 남기지 않는다.
 - 가져가기: `inbox_take`는 전부를 오래된 것부터 돌려주고 지운다(`inbox_count`는 개수만). 히스토리에는 다른 첨부처럼 축소본과 파일명만 남는다.
