@@ -31,6 +31,7 @@ const FILENAME_HEADER: &str = "x-popsearch-filename";
 
 const BAD_REQUEST: &str = "요청이 너무 크거나 읽을 수 없습니다.";
 const EMPTY: &str = "보낼 내용이 없습니다.";
+const NO_PAGE_URL: &str = "링크 페이지에서 주소를 찾지 못했습니다.";
 
 const FETCH_TIMEOUT: Duration = Duration::from_secs(8);
 const UA: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/124.0.0.0 Safari/537.36";
@@ -345,6 +346,101 @@ fn text_or_link(data: &[u8]) -> Result<Option<Parsed>, Cow<'static, str>> {
     }))
 }
 
+/// Whether `text` holds the tag `open` (`<` and a lowercase name), in any case.
+fn has_tag(text: &[u8], open: &str) -> bool {
+    text.windows(open.len() + 1).any(|w| {
+        let (tag, after) = w.split_at(open.len());
+        tag.eq_ignore_ascii_case(open.as_bytes())
+            && (after[0].is_ascii_whitespace() || after[0] == b'>' || after[0] == b'/')
+    })
+}
+
+/// By the content type, or by how the body begins.
+fn is_html(content_type: &str, data: &[u8]) -> bool {
+    let essence = essence_of(content_type);
+    if essence == "text/html" || essence == "application/xhtml+xml" {
+        return true;
+    }
+    if sniff(data).is_some() || data.contains(&0) {
+        return false;
+    }
+    let start = data.strip_prefix(b"\xef\xbb\xbf").unwrap_or(data).trim_ascii_start();
+    let begins = |prefix: &str| {
+        start.get(..prefix.len()).is_some_and(|s| s.eq_ignore_ascii_case(prefix.as_bytes()))
+    };
+    let first = &start[..start.len().min(1024)];
+    begins("<!doctype html")
+        || begins("<html")
+        // Text that only mentions these tags does not begin with one.
+        || (begins("<") && (has_tag(first, "<head") || has_tag(first, "<meta")))
+}
+
+/// The attributes of a tag, read from after its name up to its closing `>`.
+/// Names are in lower case.
+fn attributes(mut rest: &str) -> Vec<(String, &str)> {
+    let space = |c: char| c.is_ascii_whitespace();
+    let mut found = Vec::new();
+    loop {
+        rest = rest.trim_start_matches(|c| space(c) || c == '/');
+        if rest.is_empty() || rest.starts_with(['>', '<']) {
+            return found;
+        }
+        let end = rest.find(|c| space(c) || matches!(c, '=' | '>' | '/')).unwrap_or(rest.len());
+        // A stray `=` is taken as a name, so that the scan always moves on.
+        let (name, after) = rest.split_at(end.max(1));
+        rest = after.trim_start_matches(space);
+        let mut value = "";
+        if let Some(after) = rest.strip_prefix('=') {
+            let after = after.trim_start_matches(space);
+            (value, rest) = match after.chars().next() {
+                Some(quote @ ('"' | '\'')) => {
+                    after[1..].split_once(quote).unwrap_or((&after[1..], ""))
+                }
+                _ => after.split_at(after.find(|c| space(c) || c == '>').unwrap_or(after.len())),
+            };
+        }
+        found.push((name.to_ascii_lowercase(), value));
+    }
+}
+
+/// The address a page gives for itself. Only absolute http(s) addresses count.
+fn page_url(html: &str) -> Option<String> {
+    // ASCII lowercasing keeps the byte offsets.
+    let lower = html.to_ascii_lowercase();
+    let find = |tag: &str, key: &str, wanted: &str, target: &str| {
+        lower.match_indices(tag).find_map(|(at, _)| {
+            let rest = &html[at + tag.len()..];
+            if !rest.starts_with(|c: char| c.is_ascii_whitespace() || c == '/') {
+                return None;
+            }
+            let attributes = attributes(rest);
+            let value = |name: &str| attributes.iter().find(|(n, _)| n == name).map(|(_, v)| *v);
+            if !value(key)?.split_ascii_whitespace().any(|v| v.eq_ignore_ascii_case(wanted)) {
+                return None;
+            }
+            let url = value(target)?.trim().replace("&amp;", "&");
+            is_single_url(&url).then_some(url)
+        })
+    };
+    find("<meta", "property", "og:url", "content")
+        .or_else(|| find("<link", "rel", "canonical", "href"))
+        .or_else(|| find("<meta", "name", "twitter:url", "content"))
+}
+
+/// A shared page stands for its address, which is not fetched; its HTML is never kept.
+fn page_link(content_type: &str, data: &[u8]) -> Result<Option<Parsed>, Cow<'static, str>> {
+    // The address is ASCII, so a page in another encoding gives it too.
+    match page_url(&String::from_utf8_lossy(data)) {
+        Some(url) => Ok(text_content(url.as_bytes())?.map(ready)),
+        None => {
+            let shown_type = shown_type(content_type);
+            let size = data.len();
+            eprintln!("popsearch-server: inbox page without an address (type {shown_type}, {size} bytes)");
+            Err(NO_PAGE_URL.into())
+        }
+    }
+}
+
 /// The address of the page a Safari web archive holds.
 fn archive_url(data: &[u8]) -> Option<String> {
     let archive = plist::Value::from_reader(std::io::Cursor::new(data)).ok()?;
@@ -367,6 +463,9 @@ fn raw_body(
             Some(url) => Ok(text_content(url.as_bytes())?.map(ready)),
             None => Err(unsupported(content_type, extension.as_deref())),
         };
+    }
+    if is_html(content_type, data) {
+        return page_link(content_type, data);
     }
     let untyped = essence.is_empty() || essence == "application/octet-stream";
     let reads_as_text = untyped
@@ -504,7 +603,15 @@ async fn parse_multipart(request: Request) -> Result<Vec<Parsed>, Cow<'static, s
                 let data = field.bytes().await.map_err(|_| BAD_REQUEST)?;
                 file_content(name, &content_type, &data)?.map(ready)
             }
-            Some("text") => text_or_link(&field.bytes().await.map_err(|_| BAD_REQUEST)?)?,
+            Some("text") => {
+                let content_type = field.content_type().unwrap_or("").to_string();
+                let data = field.bytes().await.map_err(|_| BAD_REQUEST)?;
+                if is_html(&content_type, &data) {
+                    page_link(&content_type, &data)?
+                } else {
+                    text_or_link(&data)?
+                }
+            }
             _ => None,
         };
         parsed.extend(content);
@@ -960,6 +1067,60 @@ mod tests {
         for ip in ["8.8.8.8", "93.184.216.34", "2606:4700::1111", "::ffff:8.8.8.8"] {
             assert!(is_public_ip(ip.parse().unwrap()), "{ip}");
         }
+    }
+
+    #[tokio::test]
+    async fn html_bodies() {
+        let data = Data::new();
+        let (app, url) = serve(&data).await;
+        for (content_type, body) in [
+            (
+                Some("text/html; charset=utf-8"),
+                r#"<link rel="canonical" href="https://example.com/c">
+                   <meta property="og:url" content="https://example.com/og">"#,
+            ),
+            (
+                None,
+                " \n<!DOCTYPE HTML><html><head><meta property='og:url' content='/relative'>\
+                 <LINK href='https://example.com/a?x=1&amp;y=2' REL='canonical'></head></html>",
+            ),
+            (
+                Some("text/plain"),
+                "<!-- a > b --><head><meta content=https://example.com/t name=twitter:url>",
+            ),
+            (Some("text/plain"), "HTML 문서는 <html> 태그로 시작하고 <header>를 씁니다."),
+            (Some("text/plain"), "안의 <meta> 태그는 무엇인가요?"),
+        ] {
+            assert_eq!(send(shortcut(&url, content_type).body(body)).await.0, 200, "{body}");
+        }
+        assert_eq!(
+            texts(app.inbox.take(Instant::now())),
+            [
+                "https://example.com/og",
+                "https://example.com/a?x=1&y=2",
+                "https://example.com/t",
+                "HTML 문서는 <html> 태그로 시작하고 <header>를 씁니다.",
+                "안의 <meta> 태그는 무엇인가요?",
+            ]
+        );
+
+        // The multipart text field goes the same way.
+        let multipart = |html: &str| {
+            let body = format!(
+                "--B\r\nContent-Disposition: form-data; name=\"text\"\r\n\r\n{html}\r\n--B--\r\n"
+            );
+            shortcut(&url, Some("multipart/form-data; boundary=B")).body(body)
+        };
+        let page = r#"<html><meta property="og:url" content="https://example.com/m"></html>"#;
+        assert_eq!(send(multipart(page)).await.0, 200);
+        assert_eq!(texts(app.inbox.take(Instant::now())), ["https://example.com/m"]);
+
+        let empty = "<html><head><title>제목</title></head></html>";
+        for request in [shortcut(&url, Some("text/html")).body(empty), multipart(empty)] {
+            let (status, reply) = send(request).await;
+            assert_eq!((status, reply), (400, json!({ "ok": false, "error": NO_PAGE_URL })));
+        }
+        assert_eq!(app.inbox.count(Instant::now()), 0);
     }
 
     #[tokio::test]
