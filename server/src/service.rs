@@ -630,6 +630,21 @@ mod tests {
     }
 
     #[test]
+    fn voice_is_forwarded_and_not_saved() {
+        let (service, _fake, data) = setup();
+        service.ask("a", true, &turn("q", None, haiku(1))).unwrap();
+        service.hub.emit("popsearch://voice", serde_json::json!({ "text": "spoken" }));
+        chunk(&service, "written");
+        resume(&service, "b");
+        done(&service);
+        let b = events(&service, "b");
+        assert_eq!(b.len(), 3);
+        assert_eq!(b[0]["event"], "popsearch://voice");
+        assert_eq!(b[0]["payload"]["text"], "spoken");
+        assert_eq!(saved(&data), [["written"]]);
+    }
+
+    #[test]
     fn resume_first_turn() {
         let (service, _fake, _data) = setup();
         service.ask("a", true, &turn("q", None, haiku(1))).unwrap();

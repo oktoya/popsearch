@@ -28,7 +28,11 @@ export interface WebActions {
   hasAttachments: () => boolean;
   // Whether an answer is in progress; nothing can be sent meanwhile.
   answering: () => boolean;
+  // Also stops the reading.
   stopAnswer: () => void;
+  // Whether an answer is being read aloud.
+  reading: () => boolean;
+  stopReading: () => void;
   hasMicDevice: () => boolean;
   addFiles: (files: File[]) => void;
   autoGrow: () => void;
@@ -41,9 +45,11 @@ export interface WebActions {
 
 export interface WebBar {
   // Call whenever the input, the attachments, the mic device, web search, the model or
-  // whether an answer is in progress may have changed.
+  // whether an answer is in progress or being read aloud may have changed.
   refresh: () => void;
   abortListening: () => void;
+  // Whether the mic session is on (starting or hearing).
+  isListening: () => boolean;
 }
 
 const SPEECH_DENIED = "마이크 또는 음성 인식 권한이 필요합니다. Safari 설정에서 허용하세요.";
@@ -160,8 +166,11 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
   let listening = false;
   // Whether the listening session hears already.
   let ready = false;
-  // Whether the send button is the stop button now, and when it last stopped being one.
-  let stopShown = false;
+  // The label of the stop button that the send button is now, or null.
+  let stopLabel: string | null = null;
+  // What was going on at the last refresh, and when an answer or a reading last ended.
+  let wasAnswering = false;
+  let wasReading = false;
   let answerEndedAt = -Infinity;
   const justAnswered = () => performance.now() - answerEndedAt < ANSWER_END_GUARD_MS;
 
@@ -169,28 +178,35 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
     const hasContent = input.value.trim() !== "" || actions.hasAttachments();
     micButton.hidden = !(listening || (supported && actions.hasMicDevice()));
     const answering = actions.answering();
-    if (answering !== stopShown) {
-      stopShown = answering;
-      if (!answering) answerEndedAt = performance.now();
+    const reading = actions.reading();
+    if ((wasAnswering && !answering) || (wasReading && !reading)) {
+      answerEndedAt = performance.now();
+    }
+    wasAnswering = answering;
+    wasReading = reading;
+    // While reading, only with nothing to send: otherwise it sends.
+    const label = answering ? "답변 중지" : reading && !hasContent ? "읽기 중지" : null;
+    if (label !== stopLabel) {
+      stopLabel = label;
       markSendButton();
     }
     // Disabled, not hidden: nothing appears under a finger about to tap the mic.
-    sendButton.disabled = !answering && !hasContent;
+    sendButton.disabled = stopLabel === null && !hasContent;
   }
 
   function markSendButton() {
-    const label = stopShown ? "답변 중지" : "보내기";
+    const label = stopLabel ?? "보내기";
     sendButton.title = label;
     sendButton.setAttribute("aria-label", label);
-    sendButton.replaceChildren(lineIcon("web-send-icon", stopShown ? STOP_SHAPES : SEND_SHAPES));
+    sendButton.replaceChildren(lineIcon("web-send-icon", stopLabel ? STOP_SHAPES : SEND_SHAPES));
   }
 
   // Stopping keeps the focus (and the on-screen keyboard) as it is.
   sendButton.addEventListener("mousedown", (e) => {
-    if (stopShown || justAnswered()) e.preventDefault();
+    if (stopLabel || justAnswered()) e.preventDefault();
   });
   sendButton.addEventListener("click", () => {
-    if (stopShown) actions.stopAnswer();
+    if (stopLabel) actions.stopAnswer();
     else if (!justAnswered() && !input.disabled) actions.submit();
   });
 
@@ -223,6 +239,7 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
   }
 
   function startListening() {
+    actions.stopReading();
     const before = input.value;
     const separator = before === "" || /\s$/.test(before) ? "" : " ";
     const started = startSpeech({
@@ -266,7 +283,7 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
   window.addEventListener("pagehide", abortListening);
 
   setListening(false);
-  return { refresh, abortListening };
+  return { refresh, abortListening, isListening: () => listening };
 }
 
 // The web search switch at the right end of the thin line.
@@ -417,6 +434,7 @@ export function initWeb(actions: WebActions): WebBar {
       markModel();
     },
     abortListening: voice.abortListening,
+    isListening: voice.isListening,
   };
 
   // A newer fragment replaces one that is still starting its conversation.

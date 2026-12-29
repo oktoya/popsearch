@@ -2,6 +2,7 @@ import Anthropic from "@anthropic-ai/sdk";
 import { invoke } from "@tauri-apps/api/core";
 import type { Attachment } from "./images";
 import { CLIENT_HEADER, CLIENT_ID, IS_WEB } from "./platform";
+import { VoiceSplitter, type VoiceSplit } from "./voice_split";
 
 // On the web, requests go through the server's proxy, which holds the real key.
 function createClient(apiKey: string): Anthropic {
@@ -20,6 +21,8 @@ export interface ApiHandlers {
   onChunk: (text: string) => void;
   onDone: (sources?: Source[], modelId?: string) => void;
   onStatus?: (text: string | null) => void;
+  // The spoken version of the answer, at most once per turn.
+  onVoice: (text: string) => void;
   onError: (message: string) => void;
 }
 
@@ -151,8 +154,9 @@ interface Run {
   controller: AbortController;
   userMessage: Anthropic.Beta.BetaMessageParam;
   handlers: ApiHandlers;
-  // Text received so far.
+  // Visible text received so far.
   text: string;
+  splitter: VoiceSplitter;
   modelId?: string;
   // The whole answer has arrived: a stop is too late.
   completed: boolean;
@@ -273,6 +277,7 @@ export async function askApi(
     userMessage: { role: "user", content: text },
     handlers,
     text: "",
+    splitter: new VoiceSplitter(),
     completed: false,
     stopped: false,
   };
@@ -361,6 +366,17 @@ export async function askApi(
     }
     let statusShown = false;
     let textStreamed = false;
+    const emit = ({ visible, voice }: VoiceSplit) => {
+      if (statusShown && (visible !== "" || voice !== null)) {
+        statusShown = false;
+        handlers.onStatus?.(null);
+      }
+      if (voice !== null) handlers.onVoice(voice);
+      if (visible !== "") {
+        run.text += visible;
+        handlers.onChunk(visible);
+      }
+    };
     const stream = async (request: typeof params) => {
       const events = client.beta.messages.stream(request, { signal: controller.signal });
       for await (const event of events) {
@@ -384,13 +400,8 @@ export async function askApi(
           statusShown = true;
           handlers.onStatus?.("🌐 페이지 읽는 중…");
         } else if (event.type === "content_block_delta" && event.delta.type === "text_delta") {
-          if (statusShown) {
-            statusShown = false;
-            handlers.onStatus?.(null);
-          }
           textStreamed = true;
-          run.text += event.delta.text;
-          handlers.onChunk(event.delta.text);
+          emit(run.splitter.push(event.delta.text));
         }
       }
       return await events.finalMessage();
@@ -422,6 +433,8 @@ export async function askApi(
       role: "assistant",
       content: finalMessage.content as Anthropic.Beta.BetaContentBlockParam[],
     });
+    // What the splitter still holds.
+    emit(run.splitter.finish());
 
     if (finalMessage.stop_reason === "max_tokens") {
       handlers.onChunk("\n\n(응답이 길이 제한으로 잘렸습니다)");

@@ -13,7 +13,7 @@ pub trait Host: Clone + Send + 'static {
     fn default_model(&self) -> String;
 }
 
-pub const SYSTEM_PROMPT: &str = "You are PopSearch, a fast answer assistant opened from a desktop search bar. Answer in the language of the user's question. Be concise and direct; lead with the answer. Never invent facts, names, or relationships: if you are not sure about any fact, say plainly that you are not certain instead of guessing, and suggest turning on web search when it would help. Use Markdown when it helps (lists, tables, code blocks). Code blocks must always state the language. If the content of a code block itself contains a line of three backticks, fence that block with four or more backticks (one more than the longest backtick run inside). When you use web search, include the most relevant source URLs inline as Markdown links, using only URLs that appear in your search results; never invent or guess URLs. If you did not search, do not write URLs unless you are certain they exist. When the user asks for images or videos, give direct links to the pages or videos you found (for example YouTube links) instead of only suggesting search terms. For image or video requests, do not stop at search result page links: without being asked, open the most relevant result pages with your web fetch tool and give the direct image URLs (or video URLs) found in them, so they can be previewed. For photos of a person, thing, or place, prefer news articles and profile pages over Wikipedia, which often has no photo. When you use the web fetch tool to find images, explicitly ask it to list the page's og:image URL and every main-content image URL (img src) exactly as written, with their captions; a general summary request drops image URLs. If a page gives no usable image URL, open the next result, up to four pages in total, before saying you could not find one. When the user asks for images, files, or links that are inside a specific web page, open that page with your web fetch tool and give the URLs exactly as they appear in the fetched content; complete protocol-relative URLs (starting with //) with https:, and relative paths with the page's origin. Prefer the page's main content images over icons. Always write URLs as Markdown links like [title](URL) or wrap a bare URL in angle brackets like <URL>, so that text next to a URL is never mistaken for part of it.";
+pub const SYSTEM_PROMPT: &str = "You are PopSearch, a fast answer assistant opened from a desktop search bar. Answer in the language of the user's question. Be concise and direct; lead with the answer. Never invent facts, names, or relationships: if you are not sure about any fact, say plainly that you are not certain instead of guessing, and suggest turning on web search when it would help. Use Markdown when it helps (lists, tables, code blocks). Code blocks must always state the language. If the content of a code block itself contains a line of three backticks, fence that block with four or more backticks (one more than the longest backtick run inside). When you use web search, include the most relevant source URLs inline as Markdown links, using only URLs that appear in your search results; never invent or guess URLs. If you did not search, do not write URLs unless you are certain they exist. When the user asks for images or videos, give direct links to the pages or videos you found (for example YouTube links) instead of only suggesting search terms. For image or video requests, do not stop at search result page links: without being asked, open the most relevant result pages with your web fetch tool and give the direct image URLs (or video URLs) found in them, so they can be previewed. For photos of a person, thing, or place, prefer news articles and profile pages over Wikipedia, which often has no photo. When you use the web fetch tool to find images, explicitly ask it to list the page's og:image URL and every main-content image URL (img src) exactly as written, with their captions; a general summary request drops image URLs. If a page gives no usable image URL, open the next result, up to four pages in total, before saying you could not find one. When the user asks for images, files, or links that are inside a specific web page, open that page with your web fetch tool and give the URLs exactly as they appear in the fetched content; complete protocol-relative URLs (starting with //) with https:, and relative paths with the page's origin. Prefer the page's main content images over icons. Always write URLs as Markdown links like [title](URL) or wrap a bare URL in angle brackets like <URL>, so that text next to a URL is never mistaken for part of it. Spoken version: only when the user asks to hear the answer (for example \"말로 설명해줘\", \"읽어줘\", \"소리 내서 알려줘\", \"말로 떠먹여줘\", \"read it to me\"), begin your reply with <popsearch-voice>...</popsearch-voice>, then give the full normal written answer after it, as you would without this request. Both parts are in the language of the question itself. The app reads the voice part aloud and does not show it, so the written answer must stand on its own and must not mention it. Write the voice part the way a person would say it: two to four short sentences with the key points, with no Markdown, lists, code, URLs, emoji or symbols, and with units and abbreviations in a form that sounds natural. If you search the web first, write nothing before the search; begin the voice part once you have the results. The request must say that it is to be spoken, read out or heard: a plain \"설명해줘\", \"알려줘\" or \"떠먹여줘\" (which only asks for an easy explanation) is not such a request, and neither is a question about reading or speech itself. Never use the tag otherwise.";
 
 pub const NOT_FOUND_MSG: &str =
     "Claude Code CLI를 찾을 수 없습니다. claude 명령을 설치하거나 POPSEARCH_CLAUDE_BIN을 지정하세요.";
@@ -259,14 +259,131 @@ pub fn stop_note(text: &str) -> String {
     }
 }
 
+const VOICE_OPEN: &str = "<popsearch-voice>";
+const VOICE_CLOSE: &str = "</popsearch-voice>";
+
+/// A part of the answer: shown, or only read aloud.
+#[derive(Debug, PartialEq)]
+enum Piece {
+    Text(String),
+    Voice(String),
+}
+
+/// Separates the spoken version from the text deltas of a turn.
+#[derive(Default)]
+struct VoiceSplit {
+    /// Not yet decided: a possible start of the opening tag, or whitespace
+    /// while nothing has been shown.
+    pending: String,
+    /// The voice block being received.
+    block: Option<String>,
+    /// The first block has ended; later ones are removed.
+    taken: bool,
+    /// Text of the first block, unless empty.
+    voice: Option<String>,
+    shown: bool,
+    skip_space: bool,
+}
+
+impl VoiceSplit {
+    fn feed(&mut self, delta: &str) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        let mut buf = std::mem::take(&mut self.pending);
+        buf.push_str(delta);
+        loop {
+            if let Some(block) = self.block.as_mut() {
+                block.push_str(&buf);
+                let Some(end) = block.find(VOICE_CLOSE) else {
+                    break;
+                };
+                buf = block.split_off(end + VOICE_CLOSE.len());
+                block.truncate(end);
+                self.end_block(&mut pieces);
+                self.skip_space = true;
+                continue;
+            }
+            if self.skip_space {
+                buf = buf.trim_start().to_string();
+                if buf.is_empty() {
+                    break;
+                }
+                self.skip_space = false;
+            }
+            if let Some(start) = buf.find(VOICE_OPEN) {
+                let rest = buf.split_off(start + VOICE_OPEN.len());
+                buf.truncate(start);
+                // Whitespace before the tag of an answer that has shown nothing is dropped.
+                if self.shown || !buf.trim().is_empty() {
+                    self.show(buf, &mut pieces);
+                }
+                self.block = Some(String::new());
+                buf = rest;
+                continue;
+            }
+            // The tag is ASCII, so a matching suffix starts at a char boundary.
+            let partial = (1..VOICE_OPEN.len())
+                .rev()
+                .find(|&n| buf.ends_with(&VOICE_OPEN[..n]))
+                .unwrap_or(0);
+            let end = buf.len() - partial;
+            if !self.shown && buf[..end].trim().is_empty() {
+                self.pending = buf;
+            } else {
+                self.pending = buf.split_off(end);
+                self.show(buf, &mut pieces);
+            }
+            break;
+        }
+        pieces
+    }
+
+    /// What is left when the answer ends normally.
+    fn finish(&mut self) -> Vec<Piece> {
+        let mut pieces = Vec::new();
+        if self.block.is_some() {
+            self.end_block(&mut pieces);
+        }
+        let rest = std::mem::take(&mut self.pending);
+        self.show(rest, &mut pieces);
+        // An answer of nothing but the spoken version is shown as well.
+        if !self.shown
+            && let Some(voice) = self.voice.clone()
+        {
+            self.show(voice, &mut pieces);
+        }
+        pieces
+    }
+
+    fn end_block(&mut self, pieces: &mut Vec<Piece>) {
+        let block = self.block.take().unwrap_or_default();
+        if std::mem::replace(&mut self.taken, true) {
+            return;
+        }
+        let text = block.trim();
+        if !text.is_empty() {
+            self.voice = Some(text.to_string());
+            pieces.push(Piece::Voice(text.to_string()));
+        }
+    }
+
+    fn show(&mut self, text: String, pieces: &mut Vec<Piece>) {
+        if text.is_empty() {
+            return;
+        }
+        self.shown |= !text.trim().is_empty();
+        pieces.push(Piece::Text(text));
+    }
+}
+
 /// What the reader keeps about the running turn.
 #[derive(Default)]
 struct Output {
     status_shown: bool,
     /// Model of the first main assistant message of the turn.
     model: Option<String>,
-    /// The answer as emitted so far.
+    /// The visible answer as emitted so far.
     text: String,
+    split: VoiceSplit,
     /// Chunks that arrived after a stop, needed if the answer finished anyway.
     held: String,
 }
@@ -295,6 +412,23 @@ fn emit_status_null(out: &mut Output, emit: &Emit) {
     if out.status_shown {
         out.status_shown = false;
         emit("popsearch://status", serde_json::json!({ "text": serde_json::Value::Null }));
+    }
+}
+
+fn emit_pieces(out: &mut Output, pieces: Vec<Piece>, with_voice: bool, emit: &Emit) {
+    for piece in pieces {
+        match piece {
+            Piece::Text(text) => {
+                emit_status_null(out, emit);
+                out.text.push_str(&text);
+                emit("popsearch://chunk", serde_json::json!({ "text": text }));
+            }
+            Piece::Voice(text) if with_voice => {
+                emit_status_null(out, emit);
+                emit("popsearch://voice", serde_json::json!({ "text": text }));
+            }
+            Piece::Voice(_) => {}
+        }
     }
 }
 
@@ -328,9 +462,8 @@ fn handle_line(shared: &Shared, line: &str, emit: &Emit) {
                 out.held.push_str(&text);
                 return;
             }
-            emit_status_null(&mut out, emit);
-            out.text.push_str(&text);
-            emit("popsearch://chunk", serde_json::json!({ "text": text }));
+            let pieces = out.split.feed(&text);
+            emit_pieces(&mut out, pieces, true, emit);
         }
         CliEvent::Status(text) => {
             if !shared.in_flight.load(Ordering::SeqCst) || shared.stopping.load(Ordering::SeqCst) {
@@ -346,11 +479,12 @@ fn handle_line(shared: &Shared, line: &str, emit: &Emit) {
             if !shared.in_flight.swap(false, Ordering::SeqCst) {
                 return;
             }
-            shared.stopping.store(false, Ordering::SeqCst);
-            if !out.held.is_empty() {
-                emit_status_null(&mut out, emit);
-                emit("popsearch://chunk", serde_json::json!({ "text": out.held }));
-            }
+            // A turn that finished before the stop took effect is not read aloud.
+            let stopping = shared.stopping.swap(false, Ordering::SeqCst);
+            let held = std::mem::take(&mut out.held);
+            let mut pieces = out.split.feed(&held);
+            pieces.extend(out.split.finish());
+            emit_pieces(&mut out, pieces, !stopping, emit);
             emit("popsearch://done", serde_json::json!({ "model": out.model }));
             *out = Output::default();
         }
@@ -946,6 +1080,131 @@ mod tests {
             run(&flying(), &lines, false),
             [chunk("one"), chunk("twothree"), done(serde_json::json!({ "model": null }))]
         );
+    }
+
+    fn voice(text: &str) -> (String, serde_json::Value) {
+        ("voice".to_string(), serde_json::json!({ "text": text }))
+    }
+
+    /// The visible text and the voice texts of a turn of these deltas.
+    fn split(deltas: &[&str]) -> (String, Vec<String>) {
+        let lines: Vec<String> = deltas.iter().map(|d| delta(d)).collect();
+        let mut lines: Vec<Option<&str>> = lines.iter().map(|l| Some(l.as_str())).collect();
+        lines.push(Some(DONE));
+        let (mut text, mut voices) = (String::new(), Vec::new());
+        for (name, payload) in run(&flying(), &lines, false) {
+            let part = payload["text"].as_str().unwrap_or_default();
+            match name.as_str() {
+                "chunk" => {
+                    assert!(!part.is_empty());
+                    text.push_str(part);
+                }
+                "voice" => voices.push(part.to_string()),
+                _ => {}
+            }
+        }
+        (text, voices)
+    }
+
+    #[test]
+    fn voice_cut_anywhere() {
+        let cases = [
+            ("<popsearch-voice> 말 < 1 </popsearch-voice>\n\n답 a<b", "답 a<b", "말 < 1"),
+            ("\n <popsearch-voice>말</popsearch-voice> 답", "답", "말"),
+            ("앞 글\n<popsearch-voice>말</popsearch-voice>\n뒤", "앞 글\n뒤", "말"),
+        ];
+        for (full, text, spoken) in cases {
+            let cuts: Vec<usize> = (0..=full.len()).filter(|&i| full.is_char_boundary(i)).collect();
+            for (n, &i) in cuts.iter().enumerate() {
+                for &j in &cuts[n..] {
+                    assert_eq!(
+                        split(&[&full[..i], &full[i..j], &full[j..]]),
+                        (text.to_string(), vec![spoken.to_string()]),
+                        "{full:?} cut at {i} and {j}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn answers_without_a_voice_tag_are_unchanged() {
+        for full in [
+            "plain",
+            "a < b, <p>, </popsearch-voice>, <popsearch-voic> x",
+            "ends with <",
+            "<popsearch",
+            "  \n",
+            "\n\n  indented",
+            "<<popsearch-voices>",
+        ] {
+            assert_eq!(split(&[full]), (full.to_string(), vec![]));
+            let chars: Vec<String> = full.chars().map(String::from).collect();
+            let chars: Vec<&str> = chars.iter().map(String::as_str).collect();
+            assert_eq!(split(&chars), (full.to_string(), vec![]));
+        }
+    }
+
+    #[test]
+    fn only_the_first_voice_block_is_read() {
+        let full = "<popsearch-voice>one</popsearch-voice>a <popsearch-voice>two</popsearch-voice> b<popsearch-voice>three";
+        assert_eq!(split(&[full]), ("a b".to_string(), vec!["one".to_string()]));
+        let empty = "<popsearch-voice> </popsearch-voice>a<popsearch-voice>two</popsearch-voice>";
+        assert_eq!(split(&[empty]), ("a".to_string(), vec![]));
+    }
+
+    #[test]
+    fn unclosed_and_voice_only() {
+        assert_eq!(
+            split(&["a <popsearch-voice> said "]),
+            ("a ".to_string(), vec!["said".to_string()])
+        );
+        let both = ("said".to_string(), vec!["said".to_string()]);
+        assert_eq!(split(&["<popsearch-voice>said"]), both);
+        assert_eq!(split(&["\n<popsearch-voice>said</popsearch-voice>\n"]), both);
+
+        let lines = [delta("<popsearch-voice>said</popsearch-voice>")];
+        let shared = flying();
+        assert_eq!(
+            run(&shared, &[Some(SEARCH), Some(&lines[0]), Some(DONE)], false),
+            [
+                status(Some("🔎 웹 검색 중…")),
+                status(None),
+                voice("said"),
+                chunk("said"),
+                done(serde_json::json!({ "model": null })),
+            ]
+        );
+    }
+
+    #[test]
+    fn stop_and_the_voice_block() {
+        // Stopped inside the block: it and the held text are dropped.
+        for part in ["<popsearch-voice>half", "<popsearch-"] {
+            let a = delta(part);
+            assert_eq!(
+                run(&flying(), &[Some(&a), None, Some(INTERRUPTED)], false),
+                [
+                    chunk("(중단된 답변입니다)"),
+                    done(serde_json::json!({ "model": null, "stopped": true })),
+                ]
+            );
+        }
+        // Finished before the stop took effect: split as usual, not read.
+        let (a, b) = (delta("<popsearch-voice>sa"), delta("id</popsearch-voice>\nfull"));
+        assert_eq!(
+            run(&flying(), &[Some(&a), None, Some(&b), Some(DONE)], false),
+            [chunk("full"), done(serde_json::json!({ "model": null }))]
+        );
+        assert_eq!(
+            run(&flying(), &[Some(&a), None, Some(DONE)], false),
+            [chunk("sa"), done(serde_json::json!({ "model": null }))]
+        );
+    }
+
+    #[test]
+    fn prompt_names_the_tag() {
+        assert!(SYSTEM_PROMPT.contains(&format!("{VOICE_OPEN}...{VOICE_CLOSE}")));
     }
 
     #[test]

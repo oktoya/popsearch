@@ -10,6 +10,7 @@ import { normalizeFences, modelDisplayName } from "./export";
 import { initHistoryPanel, type ConversationDetail } from "./history";
 import { IS_WEB } from "./platform";
 import { initWeb, type WebBar } from "./web/init";
+import { speak, stopSpeaking, isSpeaking, speechOutputSupported, unlockSpeech } from "./speak";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
 // Web build only; set by initWeb at the end of this file.
@@ -172,7 +173,68 @@ function setAnswering(on: boolean) {
 const ANSWER_END_GUARD_MS = 500;
 let answerEndedAt = -Infinity;
 
+// The spoken version of one turn's answer, and the button that reads it.
+interface Voice {
+  text: string;
+  button?: HTMLButtonElement;
+}
+// Of the turn being answered.
+let currentVoice: Voice | null = null;
+// The one being read now.
+let readingVoice: Voice | null = null;
+
+function markListenButton(voice: Voice) {
+  if (voice.button) voice.button.textContent = voice === readingVoice ? "■ 그만" : "🔊 듣기";
+}
+
+function stopReading() {
+  const voice = readingVoice;
+  if (!voice) return;
+  // Cleared first: this end is not one "by itself".
+  readingVoice = null;
+  stopSpeaking();
+  markListenButton(voice);
+  webBar?.refresh();
+}
+
+function readVoice(voice: Voice) {
+  if (!speechOutputSupported()) return;
+  stopReading();
+  readingVoice = voice;
+  markListenButton(voice);
+  speak(voice.text, () => {
+    if (readingVoice !== voice) return;
+    readingVoice = null;
+    // As after an answer: an Escape meant to stop the reading is ignored.
+    answerEndedAt = performance.now();
+    markListenButton(voice);
+    webBar?.refresh();
+  });
+  webBar?.refresh();
+}
+
+function addListenButton(actions: HTMLElement, voice: Voice) {
+  const button = document.createElement("button");
+  button.type = "button";
+  button.className = "listen-btn";
+  button.addEventListener("click", () => {
+    if (voice === readingVoice) stopReading();
+    else readVoice(voice);
+  });
+  voice.button = button;
+  markListenButton(voice);
+  actions.appendChild(button);
+}
+
+function onVoice(text: string) {
+  if (!pendingSave) return;
+  currentVoice = { text };
+  // Not into the web mic while it listens.
+  if (!pendingSave.resumed && !pendingSave.stopping && !webBar?.isListening()) readVoice(currentVoice);
+}
+
 async function stopAnswer() {
+  stopReading();
   const save = pendingSave;
   if (!answering || !save || save.stopping) return;
   save.stopping = true;
@@ -544,6 +606,7 @@ function appendTurn(question: HTMLElement, model: string, web: boolean) {
   refreshSticky(results);
   currentAnswer = a;
   currentRaw = "";
+  currentVoice = null;
 }
 
 function conversationTurns(conv: ConversationDetail): Turn[] {
@@ -644,6 +707,7 @@ function withoutTableWraps(el: HTMLElement): HTMLElement {
   return clone;
 }
 
+// Returns the row of buttons under the answer.
 function addCopyButtons(answer: HTMLDivElement) {
   Array.from(answer.children).forEach((child) => {
     if (!(child instanceof HTMLElement)) return;
@@ -678,6 +742,7 @@ function addCopyButtons(answer: HTMLDivElement) {
   all.textContent = "전체 복사";
   actions.appendChild(all);
   answer.after(actions);
+  return actions;
 }
 
 type LinkKind = { kind: "youtube"; id: string } | { kind: "image" } | null;
@@ -915,6 +980,7 @@ function finishAnswer(focus: boolean) {
 
 function send(text: string, model: ModelKey, toggleWeb = false) {
   if (IS_WEB) webBar?.abortListening();
+  stopReading();
   const web = toggleWeb ? !webSearchOn() : webSearchOn();
   // The conversation follows this question from now on.
   setWebOverride(web);
@@ -964,6 +1030,7 @@ function send(text: string, model: ModelKey, toggleWeb = false) {
       onDone,
       onError,
       onStatus: showStatus,
+      onVoice,
     });
   } else {
     const request = {
@@ -1237,7 +1304,8 @@ async function onDone(sources: Source[] = [], modelId?: string | null, savedId?:
   cancelPendingRender();
   if (currentAnswer) {
     renderCurrent();
-    addCopyButtons(currentAnswer);
+    const actions = addCopyButtons(currentAnswer);
+    if (currentVoice && speechOutputSupported()) addListenButton(actions, currentVoice);
     addPreviews(currentAnswer);
     addSources(currentAnswer, sources);
     followScroll();
@@ -1348,6 +1416,7 @@ function renderLoginPrompt(el: HTMLElement, original: string) {
 }
 
 listen<{ text: string }>("popsearch://chunk", (e) => deliver(() => onChunk(e.payload.text)));
+listen<{ text: string }>("popsearch://voice", (e) => deliver(() => onVoice(e.payload.text)));
 listen<{ text: string | null }>("popsearch://status", (e) =>
   deliver(() => showStatus(e.payload.text)),
 );
@@ -1436,6 +1505,7 @@ async function resetAll() {
     webBar?.abortListening();
     saving = saveInterrupted();
   }
+  stopReading();
   showStatus(null);
   cancelPendingRender();
   convEpoch++;
@@ -1461,6 +1531,7 @@ async function resetAll() {
 }
 
 async function continueFrom(conv: ConversationDetail) {
+  stopReading();
   cancelPendingRender();
   convEpoch++;
   pendingSave = null;
@@ -1511,6 +1582,10 @@ function submitQuery(toggleWeb: boolean) {
     showAttachError("답변이 끝나면 보낼 수 있습니다." + hint);
     return;
   }
+  // Before unlockSpeech: stopping would cancel its utterance as well.
+  stopReading();
+  // Still inside the user's tap: nothing has been awaited.
+  if (IS_WEB) unlockSpeech();
   if (IS_WEB) webBar?.abortListening();
   if (IS_WEB && resuming) {
     // The conversation it continues is not on the screen yet.
@@ -1635,6 +1710,7 @@ if (!IS_WEB) {
   micBtn.addEventListener("mousedown", (e) => e.preventDefault());
   micBtn.addEventListener("click", async () => {
     if (input.disabled) return;
+    stopReading();
     input.focus();
     input.setSelectionRange(input.value.length, input.value.length);
     micBtn.classList.add("pressed");
@@ -1738,6 +1814,11 @@ window.addEventListener("keydown", async (e) => {
       if (!composing) stopAnswer();
       return;
     }
+    // Only the reading stops: the window and the conversation stay.
+    if (isSpeaking()) {
+      if (!composing) stopReading();
+      return;
+    }
     if (performance.now() - answerEndedAt < ANSWER_END_GUARD_MS) return;
     // Hide on keyup so the still-held Escape's keyup does not reach the browser behind.
     escHidePending = true;
@@ -1807,6 +1888,8 @@ if (IS_WEB) {
     hasAttachments: () => attachments.length > 0,
     answering: () => answering,
     stopAnswer,
+    reading: isSpeaking,
+    stopReading,
     hasMicDevice: () => micDevicePresent,
     addFiles,
     autoGrow,

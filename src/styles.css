@@ -380,7 +380,8 @@ body {
 
 .login-btn,
 .copy-btn,
-.copy-all {
+.copy-all,
+.listen-btn {
   font-family: inherit;
   font-size: 12px;
   color: inherit;
@@ -421,6 +422,10 @@ table.has-copy > .block-copy {
 
 .answer-actions {
   margin: 4px 0 8px;
+}
+
+.listen-btn {
+  margin-left: 6px;
 }
 
 .answer img {
