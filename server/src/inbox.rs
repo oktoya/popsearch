@@ -818,6 +818,7 @@ mod tests {
             settings,
             auth: None,
             api_key: None,
+            tts: None,
             http: reqwest::Client::new(),
             upstream: String::new(),
             static_dir: data.0.clone(),

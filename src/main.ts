@@ -11,7 +11,20 @@ import { initHistoryPanel, type ConversationDetail } from "./history";
 import { IS_WEB } from "./platform";
 import { initWeb, type WebBar } from "./web/init";
 // showChimeCheck is temporary: the end chime on iOS (orders/20261229-2300)
-import { cancelEndChime, playEndChime, showChimeCheck } from "./web/chime";
+import {
+  cancelEndChime,
+  clearChimeCheck,
+  playEndChime,
+  showChimeCheck,
+  unlockChime,
+} from "./web/chime";
+import {
+  cloudVoiceChosen,
+  isCloudSpeaking,
+  speakCloud,
+  stopCloudSpeech,
+  warmCloudSpeech,
+} from "./web/cloud_speech";
 import { speak, stopSpeaking, isSpeaking, speechOutputSupported, unlockSpeech } from "./speak";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
@@ -202,17 +215,35 @@ function stopReading() {
   readingVoice = null;
   // A stopped reading has no chime.
   chimeVoice = null;
-  stopSpeaking();
+  // The web's stop ends both voices.
+  if (IS_WEB) stopCloudSpeech();
+  else stopSpeaking();
   markListenButton(voice);
   webBar?.refresh();
 }
 
+// Web only: a cloud voice is chosen in the settings and the server offers it.
+function useCloudVoice(): boolean {
+  return IS_WEB && cloudVoiceChosen();
+}
+
+function canReadAloud(): boolean {
+  return useCloudVoice() || speechOutputSupported();
+}
+
+function isReading(): boolean {
+  return isSpeaking() || (IS_WEB && isCloudSpeaking());
+}
+
 function readVoice(voice: Voice) {
-  if (!speechOutputSupported()) return;
+  if (!canReadAloud()) return;
   stopReading();
+  // Temporary: voice timing (orders/20261229-2330)
+  if (IS_WEB) clearChimeCheck();
   readingVoice = voice;
   markListenButton(voice);
-  speak(voice.text, (started) => {
+  const read = IS_WEB && useCloudVoice() ? speakCloud : speak;
+  read(voice.text, (started) => {
     if (readingVoice !== voice) return;
     readingVoice = null;
     // As after an answer: an Escape meant to stop the reading is ignored.
@@ -240,8 +271,18 @@ function addListenButton(actions: HTMLElement, voice: Voice) {
   button.type = "button";
   button.className = "listen-btn";
   button.addEventListener("click", () => {
-    if (voice === readingVoice) stopReading();
-    else readVoice(voice);
+    if (voice === readingVoice) {
+      stopReading();
+      return;
+    }
+    if (IS_WEB && useCloudVoice()) {
+      // Before unlockSpeech: stopping would cancel its utterance as well.
+      stopReading();
+      // Still inside the tap: the sound may come later, from either voice.
+      unlockSpeech();
+      unlockChime();
+    }
+    readVoice(voice);
   });
   voice.button = button;
   markListenButton(voice);
@@ -1009,6 +1050,11 @@ function send(text: string, model: ModelKey, toggleWeb = false) {
   const spoken = IS_WEB && (webBar?.takeDictated() ?? false);
   if (IS_WEB) webBar?.abortListening();
   stopReading();
+  if (IS_WEB) {
+    // Inside the user's tap when there is one: the answer may be read aloud later.
+    unlockChime();
+    warmCloudSpeech();
+  }
   const web = toggleWeb ? !webSearchOn() : webSearchOn();
   // The conversation follows this question from now on.
   setWebOverride(web);
@@ -1334,7 +1380,7 @@ async function onDone(sources: Source[] = [], modelId?: string | null, savedId?:
   if (currentAnswer) {
     renderCurrent();
     const actions = addCopyButtons(currentAnswer);
-    if (currentVoice && speechOutputSupported()) addListenButton(actions, currentVoice);
+    if (currentVoice && canReadAloud()) addListenButton(actions, currentVoice);
     addPreviews(currentAnswer);
     addSources(currentAnswer, sources);
     followScroll();
@@ -1847,7 +1893,7 @@ window.addEventListener("keydown", async (e) => {
       return;
     }
     // Only the reading stops: the window and the conversation stay.
-    if (isSpeaking()) {
+    if (isReading()) {
       if (!composing) stopReading();
       return;
     }
@@ -1920,7 +1966,7 @@ if (IS_WEB) {
     hasAttachments: () => attachments.length > 0,
     answering: () => answering,
     stopAnswer,
-    reading: isSpeaking,
+    reading: isReading,
     stopReading,
     hasMicDevice: () => micDevicePresent,
     addFiles,

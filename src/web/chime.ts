@@ -1,4 +1,12 @@
 // Web only: the short "띠딩" chime, made with Web Audio.
+import {
+  audioContext,
+  audioHeld,
+  cancelSuspend,
+  setSessionType,
+  suspendLater,
+  unlockAudio,
+} from "./audio";
 
 const NOTES_HZ = [880, 1320];
 const NOTE_S = 0.09;
@@ -6,8 +14,6 @@ const ATTACK_S = 0.015;
 const PEAK_GAIN = 0.08;
 // A chime that cannot start within this is dropped, so that it never comes late.
 const START_LIMIT_MS = 300;
-// The audio is let go this long after the last chime.
-const IDLE_MS = 1200;
 // The end chime is tried this long: just after a reading iOS may not give the audio back at once.
 const END_LIMIT_MS = 3000;
 const END_RETRY_MS = 150;
@@ -16,50 +22,22 @@ const STUCK_MS = 600;
 // The audio session stays "playback" this long after the notes have started.
 const SESSION_HOLD_MS = 400;
 
-// Not in the TypeScript DOM types yet.
-type AudioSessionNavigator = Navigator & { audioSession?: { type: string } };
-
-let context: AudioContext | null = null;
-let idleTimer = 0;
 // The end chime under way: from its first try until the audio session is given back.
 let endChime: { timer: number } | null = null;
-
-function suspendLater(audio: AudioContext) {
-  clearTimeout(idleTimer);
-  idleTimer = window.setTimeout(() => {
-    audio.suspend().catch(() => {});
-  }, IDLE_MS);
-}
-
-// "playback" sounds in silent mode too; the mic cannot open while it is set.
-function setSessionType(type: "auto" | "playback") {
-  try {
-    const session = (navigator as AudioSessionNavigator).audioSession;
-    if (session) session.type = type;
-  } catch {
-    // Silent mode then mutes the chime.
-  }
-}
 
 export function cancelEndChime() {
   if (!endChime) return;
   clearTimeout(endChime.timer);
   endChime = null;
   setSessionType("auto");
-  if (context) suspendLater(context);
+  suspendLater();
 }
 
 // Must be called synchronously in a user gesture, or while the microphone is in use:
 // iOS plays no sound otherwise.
 export function unlockChime() {
   cancelEndChime();
-  try {
-    context ??= new AudioContext();
-    context.resume().catch(() => {});
-    suspendLater(context);
-  } catch {
-    // The chime is optional.
-  }
+  unlockAudio();
 }
 
 function playNotes(audio: AudioContext) {
@@ -79,7 +57,7 @@ function playNotes(audio: AudioContext) {
 
 export function playChime() {
   cancelEndChime();
-  const audio = context;
+  const audio = audioContext();
   if (!audio) return;
   const askedAt = performance.now();
   try {
@@ -91,7 +69,7 @@ export function playChime() {
         playNotes(audio);
       })
       .catch(() => {});
-    suspendLater(audio);
+    suspendLater();
   } catch {
     // The chime is optional.
   }
@@ -100,14 +78,14 @@ export function playChime() {
 // The chime at the end of a reading. Unlike the ready chime it is tried for a while.
 // `report` is told once how it went, unless it is cancelled.
 export function playEndChime(report: (text: string) => void) {
-  const audio = context;
+  const audio = audioContext();
   if (!audio) {
     report("띠딩 점검: 못 냄 · 소리 장치 없음");
     return;
   }
   cancelEndChime();
   // Nothing may suspend the context while it tries.
-  clearTimeout(idleTimer);
+  cancelSuspend();
   setSessionType("playback");
   const current = { timer: 0 };
   endChime = current;
@@ -127,7 +105,7 @@ export function playEndChime(report: (text: string) => void) {
   }
 
   function finish(played: boolean) {
-    suspendLater(audio!);
+    suspendLater();
     if (played) current.timer = window.setTimeout(release, SESSION_HOLD_MS);
     else release();
     const elapsed = Math.round(performance.now() - startedAt);
@@ -159,7 +137,7 @@ export function playEndChime(report: (text: string) => void) {
     earlier = time;
     stillSince = running ? (stillSince ?? now) : null;
     // The promises are not waited for: on iOS they may stay pending.
-    if (!stuck && stillSince !== null && now - stillSince >= STUCK_MS) {
+    if (!stuck && !audioHeld() && stillSince !== null && now - stillSince >= STUCK_MS) {
       stuck = true;
       audio!.suspend().catch(() => {});
     } else {
@@ -172,6 +150,13 @@ export function playEndChime(report: (text: string) => void) {
 }
 
 // Temporary: the end chime on iOS (orders/20261229-2300)
+// A new reading starts the line over.
+export function clearChimeCheck() {
+  document.getElementById("chime-check")?.remove();
+}
+
+// Temporary: the end chime on iOS (orders/20261229-2300)
+// Lines of the same reading are added below each other.
 export function showChimeCheck(text: string) {
   let line = document.getElementById("chime-check");
   if (!line) {
@@ -179,10 +164,11 @@ export function showChimeCheck(text: string) {
     created.id = "chime-check";
     created.style.cssText =
       "position:fixed;top:calc(env(safe-area-inset-top) + 4px);left:8px;right:8px;z-index:10;" +
-      "padding:6px 10px;border-radius:6px;background:#333;color:#fff;font-size:13px;text-align:center";
+      "padding:6px 10px;border-radius:6px;background:#333;color:#fff;font-size:13px;text-align:center;" +
+      "white-space:pre-line";
     created.addEventListener("click", () => created.remove());
     document.body.appendChild(created);
     line = created;
   }
-  line.textContent = text;
+  line.textContent = line.textContent ? `${line.textContent}\n${text}` : text;
 }

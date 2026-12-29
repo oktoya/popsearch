@@ -40,6 +40,9 @@ services:
       CF_ACCESS_AUD: ${CF_ACCESS_AUD:-}
       CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN:-}
       POPSEARCH_API_KEY: ${POPSEARCH_API_KEY:-}
+      # 자연스러운 음성(Azure Speech) 키와 지역 (안 쓰면 비워 둔다)
+      POPSEARCH_AZURE_SPEECH_KEY: ${POPSEARCH_AZURE_SPEECH_KEY:-}
+      POPSEARCH_AZURE_SPEECH_REGION: ${POPSEARCH_AZURE_SPEECH_REGION:-}
       # 0 = 계속 켜 둠(빠름, 메모리 사용), 숫자 = 그 시간(분) 동안 안 쓰면 끔
       POPSEARCH_CLI_IDLE_MINUTES: ${POPSEARCH_CLI_IDLE_MINUTES:-0}
       # updater 와 함께 쓰는 폴더 (설정의 업데이트 버튼)

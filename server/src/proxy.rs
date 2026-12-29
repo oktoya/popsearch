@@ -119,6 +119,7 @@ mod tests {
             settings,
             auth: None,
             api_key: api_key.map(str::to_string),
+            tts: None,
             http: reqwest::Client::new(),
             upstream,
             static_dir: dir,

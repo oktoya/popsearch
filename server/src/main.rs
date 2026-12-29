@@ -23,6 +23,7 @@ mod records;
 mod service;
 mod settings;
 mod statics;
+mod tts;
 mod update;
 
 use std::path::PathBuf;
@@ -46,6 +47,8 @@ pub struct App {
     pub settings: settings::Store,
     pub auth: Option<auth::Access>,
     pub api_key: Option<String>,
+    /// The cloud voice; `None` without its key.
+    pub tts: Option<tts::Tts>,
     pub http: reqwest::Client,
     /// Base URL of the Anthropic API (replaced only by tests).
     pub upstream: String,
@@ -67,6 +70,7 @@ struct Config {
     data: PathBuf,
     static_dir: PathBuf,
     api_key: Option<String>,
+    tts: Option<tts::Tts>,
     access: Option<(String, String)>,
     idle_limit: Option<Duration>,
     update_dir: Option<PathBuf>,
@@ -111,6 +115,10 @@ fn read_config() -> Result<Config, String> {
         data: env_value("POPSEARCH_DATA").unwrap_or_else(|| "/data".to_string()).into(),
         static_dir: env_value("POPSEARCH_STATIC").unwrap_or_else(|| "/app/web".to_string()).into(),
         api_key: env_value("POPSEARCH_API_KEY"),
+        tts: tts::Tts::from_values(
+            env_value("POPSEARCH_AZURE_SPEECH_KEY"),
+            env_value("POPSEARCH_AZURE_SPEECH_REGION"),
+        )?,
         access,
         idle_limit: parse_idle_minutes(env_value("POPSEARCH_CLI_IDLE_MINUTES").as_deref())?,
         update_dir: env_value("POPSEARCH_UPDATE_DIR").map(PathBuf::from),
@@ -120,10 +128,11 @@ fn read_config() -> Result<Config, String> {
 fn main() {
     let config = read_config();
     // SAFETY: no other thread exists yet. The `claude` child processes must not
-    // inherit either key.
+    // inherit any key.
     unsafe {
         std::env::remove_var("ANTHROPIC_API_KEY");
         std::env::remove_var("POPSEARCH_API_KEY");
+        std::env::remove_var("POPSEARCH_AZURE_SPEECH_KEY");
         if is_set_but_empty(std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN")) {
             std::env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
         }
@@ -150,6 +159,8 @@ async fn run(config: Config) -> Result<(), String> {
     let settings = settings::Store::new(config.data.join("settings.json"));
     let http = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(10))
+        // The connection opened ahead for the cloud voice must still be there.
+        .pool_idle_timeout(Duration::from_secs(120))
         .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|e| e.to_string())?;
@@ -167,6 +178,7 @@ async fn run(config: Config) -> Result<(), String> {
         settings,
         auth,
         api_key: config.api_key,
+        tts: config.tts,
         http,
         upstream: proxy::UPSTREAM.to_string(),
         static_dir: config.static_dir,
@@ -246,6 +258,8 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/anthropic/{*rest}", any(not_found))
         .route("/api/inbox", post(inbox::receive))
         .route("/api/mic", post(mic::receive))
+        .route("/api/tts", post(tts::speak))
+        .route("/api/tts/warm", post(tts::warm))
         .route("/api/{*rest}", any(not_found))
         .route_layer(middleware::from_fn(require_client))
         .route("/api/events", get(api::events));

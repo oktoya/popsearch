@@ -3,6 +3,7 @@ import type { ModelKey } from "../provider_api";
 import { unlockSpeech } from "../speak";
 import { initCamera } from "./camera";
 import { playChime, unlockChime } from "./chime";
+import { initVoiceSetting, warmCloudSpeech } from "./cloud_speech";
 import { initInbox } from "./inbox";
 import { autoMicEnabled, initMicSignal, isTouchDevice, setAutoMicEnabled } from "./mic_signal";
 import { initPaste } from "./paste";
@@ -300,6 +301,7 @@ function initVoiceSlot(
     cancelAutoSend();
     stoppedByTap = false;
     actions.stopReading();
+    warmCloudSpeech();
     // Still inside the tap: the answer may be sent and read without another one.
     if (byTap) unlockSpeech();
     if (byTap) unlockChime();
@@ -467,6 +469,7 @@ export function initWeb(actions: WebActions): WebBar {
   hideRow("autostart", true);
   // Above the server update row.
   initAutoMicSetting();
+  initVoiceSetting();
   initUpdate();
 
   const picker = document.createElement("input");

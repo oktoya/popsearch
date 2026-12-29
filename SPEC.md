@@ -38,7 +38,10 @@ src-tauri/src/  Rust
   history_commands.rs  히스토리의 Tauri 명령
   ...
 src/platform.ts, src/web/  웹 빌드 전용: 웹 판별, @tauri-apps/* 대체 모듈, 웹 화면 초기화
+  web/audio.ts        알림 소리와 클라우드 음성이 함께 쓰는 AudioContext
+  web/cloud_speech.ts 클라우드 음성 재생과 목소리 설정
 server/         웹 서버 (popsearch-server, Rust). provider_cli·history·og·office를 src-tauri와 공유
+  src/tts.rs          클라우드 음성 중계 (Azure Speech)
 web-public/     웹 매니페스트와 아이콘
 Dockerfile, compose.yaml, .env.example  NAS 배포
 .github/workflows/docker.yml  웹 서버 이미지 빌드(GHCR)
@@ -120,6 +123,7 @@ Dockerfile, compose.yaml, .env.example  NAS 배포
 - CLI의 `popsearch://done`에는 저장한 대화의 `conversationId`가 붙는다. 없으면(저장 실패) 페이지가 `history_add`로 저장한다.
 - `GET /api/events?client=&last=`: SSE. 첫 프레임 `hello`(서버 시작마다 바뀌는 `boot`), 이후 id가 증가하는 `popsearch://*` 이벤트. 클라이언트별 현재 턴을 버퍼에 두고 재접속 때 다시 보낸다. 15초 keep-alive.
 - `/api/anthropic/v1/messages`·`/v1/models`: 서버의 키를 붙여 스트리밍 중계. 다른 경로는 404.
+- `POST /api/tts`·`/api/tts/warm`: 클라우드 음성(아래 '자연스러운 음성').
 - `/healthz`: 인증 없이 200.
 
 ### CLI 세션 소유권
@@ -157,6 +161,26 @@ Dockerfile, compose.yaml, .env.example  NAS 배포
 - 설정: `동작 버튼으로 열 때 마이크 저절로 켜기`(기본 켜짐, 기기별 `localStorage` `popsearch.auto-mic`, 저장소가 없으면 그 페이지의 메모리). 터치 기기이면서 음성 인식을 지원할 때만 보인다. 끄면 `mic_take`를 부르지 않는다.
 - 시작: 마이크 버튼을 누른 것처럼 동작한다(읽기를 멈추고, 답이 나오는 중에도 되며, 써 둔 글은 남는다). 이미 듣는 중이거나, 음성 인식을 지원하지 않거나, 입력창이 비활성이면 아무것도 하지 않는다. 기록·설정 화면이면 대화 화면으로 바꾼다. 누름이 없으므로 음성 합성은 미리 켜지 않는다: 새로 연(또는 iOS가 다시 불러온) 페이지에서는 읽어주기에 `🔊 듣기`를 한 번 눌러야 한다.
 
+### 자연스러운 음성 (시험판)
+읽어 주기를 Azure Speech의 음성으로 한다(`server/src/tts.rs`, `src/web/cloud_speech.ts`, 웹에만 있음. 데스크톱은 시스템 음성 그대로). 설치는 [docs/iphone.md](docs/iphone.md) 5-8.
+- 환경 변수: `POPSEARCH_AZURE_SPEECH_KEY`(없으면 기능 끔), `POPSEARCH_AZURE_SPEECH_REGION`(기본 `koreacentral`, `[a-z0-9]+`가 아니면 시작을 거부). 키는 `POPSEARCH_API_KEY`처럼 시작할 때 환경에서 지운다. 키와 읽을 글은 로그에 남기지 않는다.
+- 명령 `tts_available`: 키가 있으면 `true`.
+- `POST /api/tts` `{text, voice: "female"|"male"}`: 인증과 `X-PopSearch-Client` 헤더는 다른 `/api/*`와 같다. 기능이 꺼져 있으면 404, 글이 비었거나 3000자를 넘거나 모르는 목소리면 400. `https://<region>.tts.speech.microsoft.com/cognitiveservices/v1`에 SSML(글은 XML 이스케이프, XML 1.0이 허용하지 않는 문자는 뺌)을 보내고 출력은 `raw-24khz-16bit-mono-pcm`. 200이면 받는 대로 `application/octet-stream`으로 넘기고(페이지가 끊기면 받기도 멈춤), 아니면 502(로그에는 상태 코드만).
+- `POST /api/tts/warm`: 곧바로 204. 뒤에서 `/cognitiveservices/voices/list`를 끝까지 읽어 연결을 미리 열어 둔다(30초에 한 번까지, 연결은 90초 이상 유지). 페이지는 클라우드 목소리를 고른 상태에서 질문을 보낼 때와 마이크를 켤 때 부른다.
+- 목소리(글의 언어는 `src/speak.ts`와 같은 방식으로 정함):
+
+| 언어 | 여자 | 남자 |
+|---|---|---|
+| ko-KR | `ko-KR-SoonBokNeural` | `ko-KR-HyunsuNeural` |
+| ja-JP | `ja-JP-NanamiNeural` | `ja-JP-KeitaNeural` |
+| 그 밖(en-US) | `en-US-JennyNeural` | `en-US-GuyNeural` |
+
+- 설정: `읽어 주는 목소리` `시스템`(기본)·`여자`·`남자`(기기별 `localStorage` `popsearch.voice`, 저장소가 없으면 그 페이지의 메모리). `tts_available`이 `true`일 때만 보이며 다음 읽기부터 적용. 시스템이 아니면 읽을 글이 Microsoft Azure로 전송된다.
+- 재생: 받는 대로 Web Audio(`src/web/audio.ts`의 `AudioContext`를 알림 소리와 함께 씀)로 이어 붙인다. 약 120ms를 모으면 시작하고, 끊기면 지금보다 조금 뒤에서 이어 간다. 재생하는 동안 `navigator.audioSession`은 `"playback"`(무음 모드에서도 남), 끝나거나 멈추면 `"auto"`. 읽는 동안과 받는 동안에는 `AudioContext`를 멈추지 않는다. 마지막 조각이 끝나면 읽기가 끝난다.
+- 시스템 음성으로 되돌림: 2.5초 안에 소리가 시작되지 않으면(요청 오류, 데이터 없음, 소리 장치의 시계가 흐르지 않음) 요청을 끊고 시스템 음성으로 읽는다(오류·데이터 없음은 바로). 소리가 시작된 뒤의 오류는 받은 데까지 읽고 끝낸다.
+- 비용: 무료 등급(F0) 월 50만 자. HD 음성은 쓰지 않는다.
+- 임시(`Temporary: voice timing`, orders/20261229-2330): 클라우드 읽기가 시작되면 점검 줄(`#chime-check`)에 `음성 점검: 첫 소리 Nms (서버 응답 Mms)`를, 되돌리면 `음성 점검: 시스템 음성으로 바꿈 · <이유>`를 보여 준다. 같은 읽기의 `띠딩 점검`은 그 아래 줄에 붙고, 새 읽기가 줄을 지운다.
+
 ### 인증 (두 겹)
 1. Cloudflare Access: 본인 이메일만 허용. 터널 경로의 **Protect with Access**를 켜면 `cloudflared`도 서버에 넘기기 전에 토큰을 검사한다.
 2. 서버: 정적 파일을 포함한 모든 요청의 `Cf-Access-Jwt-Assertion`을 검증(RS256, `kid`, `aud`, `iss`, `exp`, `nbf`). `CF_ACCESS_TEAM_DOMAIN`·`CF_ACCESS_AUD`가 없으면 시작을 거부한다(`POPSEARCH_INSECURE_NO_AUTH=1`은 로컬 시험용).
@@ -165,6 +189,7 @@ Dockerfile, compose.yaml, .env.example  NAS 배포
 - API 키는 `POPSEARCH_API_KEY`로 서버에만 있고 브라우저로 보내지 않는다(`get_api_key`는 `server` 또는 `null`).
 - `ANTHROPIC_API_KEY`라는 이름은 쓰지 않는다(`claude` 자식 프로세스가 API로 과금하게 된다). 서버는 시작할 때 두 변수를 환경에서 지운다.
 - CLI 토큰은 `CLAUDE_CODE_OAUTH_TOKEN`(`claude setup-token`). Claude Code는 2.1.358로 고정하고 자동 업데이트를 끈다.
+- `POPSEARCH_AZURE_SPEECH_KEY`(클라우드 음성)도 서버에만 있고 시작할 때 환경에서 지운다.
 - 질문·답·키·토큰은 로그에 남기지 않는다.
 
 ### 기록
@@ -178,7 +203,7 @@ Dockerfile, compose.yaml, .env.example  NAS 배포
 - 마이크 버튼은 브라우저 음성 인식(`SpeechRecognition`, iOS Safari는 `webkitSpeechRecognition`)을 쓴다(`src/web/speech.ts`). 지원하고 마이크 장치가 있을 때만 보인다. 말을 잠시 멈춰도 마이크가 켜진 채로 계속 듣는다: 한 번 누르면 `continuous=true`인 인식 하나가 이어지고, 결과 전체를 순서대로 이어 붙이되 확정된 결과 뒤에 공백이 없으면 하나를 넣는다. 세션은 마이크를 다시 누름, 입력·붙여넣기·새 대화·페이지 열기·페이지 숨김·보내기, 브라우저가 스스로 인식을 끝냄, 오류(`no-speech`는 안내 없음), 또는 8초 동안 새 글자가 없을 때(첫 `audiostart`부터, 그 뒤에는 마지막으로 글자가 바뀐 때부터. `audiostart`를 알리지 않는 브라우저는 첫 글자부터) 끝난다. 듣기를 멈춘 뒤(8초 만료 포함) 1.5초 안에 종료 신호가 없으면(Safari) 인식을 중단하고 그때까지의 글자를 남긴다. 첨부가 있어도 말로 질문할 수 있고, 첨부를 넣거나 빼도 세션은 끝나지 않는다. 받아쓴 글자는 기존 입력 뒤에 붙이며, 아래의 자동 보내기에 해당할 때만 저절로 보낸다. Safari의 음성 인식은 음성을 Apple로 보낼 수 있다.
 - 마이크 누름과 소리: 마이크를 눌러 듣기를 시작할 때 인식을 시작하기 전에, 그 탭 안에서 읽기를 멈춘 다음 음성 합성과 알림 소리를 미리 켠다(자동 보내기는 누르는 순간이 아니라 iOS가 소리를 막기 때문). 알림 소리는 보내기 버튼을 누를 때도 켜고, 마이크가 준비됐을 때 소리를 내기 직전에도 켠다(누름이 없으면 iOS는 마이크를 쓰는 동안에만 소리를 허용한다). 마이크 신호로 시작할 때는 누름이 없으므로 음성 합성도 알림 소리도 미리 켜지 않으며, 알림 소리는 마이크가 준비됐을 때 켠다.
 - 자동 보내기: 마이크가 받아쓴 글자로 입력창이 바뀔 때마다 대기를 지우고, 입력창 전체가 읽어 달라는 말로 끝나면 1.5초 대기를 새로 시작한다(`src/web/read_request.ts`). 끝의 공백과 `. ? ! ~ … ,`는 빼고 본다. 해당: `말로`·`말로도`·`소리로`·`소리 내서`·`소리 내어`·`소리내서`·`소리내어`·`음성으로`·`목소리로`(처음 또는 공백 뒤) 다음 12자 안에 `줘`·`줘요`·`줘라`·`주세요`·`줄래`·`줄래요`·`주라`로 끝나거나, `읽어`·`들려` + (공백) + 그 끝말로 끝남. "떠먹여줘", "설명해줘", "한국말로 번역해줘"는 해당하지 않는다. 대기가 끝났을 때 글이 그대로이고 입력창이 비활성이 아니며 답이 나오는 중이 아니면 보낸다(아니면 글만 남는다). 인식이 스스로 끝나도(8초 만료 포함) 대기는 이어진다. 입력, 마이크를 눌러 멈춤, 마이크를 다시 켬, 붙여넣기·새 대화·페이지 열기·페이지 숨김 등 음성 세션을 중단하는 동작, 인식 오류는 대기를 취소한다. 눌러서 멈춘 뒤에 오는 마지막 결과로는 대기를 시작하지 않는다.
-- 알림 소리(`src/web/chime.ts`, Web Audio로 만든 약 880Hz→1320Hz의 작은 두 음, 각 90ms)는 두 때만 울리며 끄는 설정은 없다: 마이크가 준비됐을 때(세션마다 한 번), 그리고 마이크로 받아쓴 글이 든 질문의 자동 읽기가 스스로 끝났을 때(실제로 발화가 시작된 경우만, 화면의 답이 끝나기를 기다리지 않음). 읽지 않는 답, 글로만 물은 질문, `🔊 듣기`로 다시 듣기, 중지한 읽기, 이어 받은 답, 오류가 난 턴에는 울리지 않는다. 울릴 때 마이크가 듣는 중이어도 울리지 않는다(나중에 울리지도 않는다. 마이크가 준비됐을 때의 소리는 그대로). 글이 비워지거나 보내지면 받아쓴 표시는 지워진다. 마이크 준비 소리는 300ms 안에 낼 수 없으면 버린다. 읽기 끝 소리는 최대 3초 동안 150ms마다 다시 시도하며(`running`이고 `currentTime`이 흘러야 낸다. `running`인데 600ms 동안 시계가 멈춰 있으면 한 번 `suspend()`하고 계속한다), 마이크를 켜거나 새로 보내거나 다른 읽기를 시작하면 취소한다. 읽기 끝 소리는 무음 모드에서도 난다: 시도하는 동안 `navigator.audioSession`이 있으면 `type`을 `"playback"`으로 두고, 소리를 낸 약 400ms 뒤·포기·취소 때 `"auto"`로 돌린다(`"playback"`인 동안에는 마이크가 열리지 않는다). 마지막 소리 약 1초 뒤에는 `AudioContext`를 멈춘다. 임시(원인 확인 뒤 지움): 읽기 끝 소리의 결과를 화면 위쪽에 한 줄(`#chime-check`, 누르면 사라짐)로 보여 준다. 아이폰에서 소리를 낸 뒤 음성 인식이 멈춘다는 WebKit 보고(321436)가 있어 실기기 확인이 필요하다.
+- 알림 소리(`src/web/chime.ts`, Web Audio로 만든 약 880Hz→1320Hz의 작은 두 음, 각 90ms)는 두 때만 울리며 끄는 설정은 없다: 마이크가 준비됐을 때(세션마다 한 번), 그리고 마이크로 받아쓴 글이 든 질문의 자동 읽기가 스스로 끝났을 때(실제로 발화가 시작된 경우만, 화면의 답이 끝나기를 기다리지 않음). 읽지 않는 답, 글로만 물은 질문, `🔊 듣기`로 다시 듣기, 중지한 읽기, 이어 받은 답, 오류가 난 턴에는 울리지 않는다. 울릴 때 마이크가 듣는 중이어도 울리지 않는다(나중에 울리지도 않는다. 마이크가 준비됐을 때의 소리는 그대로). 글이 비워지거나 보내지면 받아쓴 표시는 지워진다. 마이크 준비 소리는 300ms 안에 낼 수 없으면 버린다. 읽기 끝 소리는 최대 3초 동안 150ms마다 다시 시도하며(`running`이고 `currentTime`이 흘러야 낸다. `running`인데 600ms 동안 시계가 멈춰 있으면 한 번 `suspend()`하고 계속한다), 마이크를 켜거나 새로 보내거나 다른 읽기를 시작하면 취소한다. 읽기 끝 소리는 무음 모드에서도 난다: 시도하는 동안 `navigator.audioSession`이 있으면 `type`을 `"playback"`으로 두고, 소리를 낸 약 400ms 뒤·포기·취소 때 `"auto"`로 돌린다(`"playback"`인 동안에는 마이크가 열리지 않는다). 마지막 소리 약 1초 뒤에는 `AudioContext`를 멈춘다. 임시(원인 확인 뒤 지움): 읽기 끝 소리의 결과를 화면 위쪽에 한 줄(`#chime-check`, 누르면 사라짐, 새 읽기를 시작하면 지움)로 보여 준다. 아이폰에서 소리를 낸 뒤 음성 인식이 멈춘다는 WebKit 보고(321436)가 있어 실기기 확인이 필요하다.
 - iOS·iPadOS에서는 음성 인식 전에 탭 안에서 `getUserMedia`로 마이크를 먼저 열고, 트랙이 살아 있는 동안 인식을 시작한 뒤 `audiostart`에서 트랙을 모두 끈다(세션이 끝나거나 실패·정지·중단돼도 끈다). 이유: iOS 27 WebKit은 인식이 끝나 캡처 장치가 멈춰도 실행 중으로 표시해 두어 다음 인식이 무음을 듣는다(bugs.webkit.org 326069). 다른 설정으로 마이크를 열면 장치를 다시 구성한다. 그래서 `echoCancellation`을 시작할 때마다 번갈아 바꾸고(`sampleRate` 44100), 마지막 값은 새 탭을 위해 `localStorage`에 둔다. 마이크 권한 거부·장치 없음은 안내를 보여 주고, 그 밖의 `getUserMedia` 오류는 마이크를 열지 않고 인식을 시작한다. iOS 27.2.1에서 이 방법으로 9번 연속 9번 성공했다.
 - API 답변은 브라우저가 중계를 직접 받으므로 Safari를 벗어나면 끊길 수 있다. CLI 답변은 서버가 버퍼에 두어 같은 페이지로 돌아오거나 새로 연 페이지에서 이어진다.
 - Access 로그인이 만료된 상태로 연 링크의 질문은 사라진다.
