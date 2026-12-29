@@ -41,7 +41,8 @@ src/platform.ts, src/web/  웹 빌드 전용: 웹 판별, @tauri-apps/* 대체 �
   web/audio.ts        알림 소리와 클라우드 음성이 함께 쓰는 AudioContext
   web/cloud_speech.ts 클라우드 음성 재생과 목소리 설정
 server/         웹 서버 (popsearch-server, Rust). provider_cli·history·og·office를 src-tauri와 공유
-  src/tts.rs          클라우드 음성 중계 (Azure Speech)
+  src/tts.rs          클라우드 음성 중계 (목소리 목록, Azure Speech)
+  src/tts/google.rs   Google Cloud Text-to-Speech
 web-public/     웹 매니페스트와 아이콘
 Dockerfile, compose.yaml, .env.example  NAS 배포
 .github/workflows/docker.yml  웹 서버 이미지 빌드(GHCR)
@@ -162,24 +163,27 @@ Dockerfile, compose.yaml, .env.example  NAS 배포
 - 시작: 마이크 버튼을 누른 것처럼 동작한다(읽기를 멈추고, 답이 나오는 중에도 되며, 써 둔 글은 남는다). 이미 듣는 중이거나, 음성 인식을 지원하지 않거나, 입력창이 비활성이면 아무것도 하지 않는다. 기록·설정 화면이면 대화 화면으로 바꾼다. 누름이 없으므로 음성 합성은 미리 켜지 않는다: 새로 연(또는 iOS가 다시 불러온) 페이지에서는 읽어주기에 `🔊 듣기`를 한 번 눌러야 한다.
 
 ### 자연스러운 음성 (시험판)
-읽어 주기를 Azure Speech의 음성으로 한다(`server/src/tts.rs`, `src/web/cloud_speech.ts`, 웹에만 있음. 데스크톱은 시스템 음성 그대로). 설치는 [docs/iphone.md](docs/iphone.md) 5-8.
-- 환경 변수: `POPSEARCH_AZURE_SPEECH_KEY`(없으면 기능 끔), `POPSEARCH_AZURE_SPEECH_REGION`(기본 `koreacentral`, `[a-z0-9]+`가 아니면 시작을 거부). 키는 `POPSEARCH_API_KEY`처럼 시작할 때 환경에서 지운다. 키와 읽을 글은 로그에 남기지 않는다.
-- 명령 `tts_available`: 키가 있으면 `true`.
-- `POST /api/tts` `{text, voice: "female"|"male", rate?}`: 인증과 `X-PopSearch-Client` 헤더는 다른 `/api/*`와 같다. 기능이 꺼져 있으면 404, 글이 비었거나 3000자를 넘거나 모르는 목소리면 400. `rate`는 읽는 속도로 0.5~2.0의 수(그 밖은 400), 없으면 1.0이며, 1.0이 아니면 SSML에서 글을 `<prosody rate="+20%">`(부호를 붙인 반올림 퍼센트)로 감싼다. `https://<region>.tts.speech.microsoft.com/cognitiveservices/v1`에 SSML(글은 XML 이스케이프, XML 1.0이 허용하지 않는 문자는 뺌)을 보내고 출력은 `raw-24khz-16bit-mono-pcm`. 200이면 받는 대로 `application/octet-stream`으로 넘기고(페이지가 끊기면 받기도 멈춤), 아니면 502(로그에는 상태 코드만).
-- `POST /api/tts/warm`: 곧바로 204. 뒤에서 `/cognitiveservices/voices/list`를 끝까지 읽어 연결을 미리 열어 둔다(30초에 한 번까지, 연결은 90초 이상 유지). 페이지는 클라우드 목소리를 고른 상태에서 질문을 보낼 때와 마이크를 켤 때 부른다.
-- 목소리(글의 언어는 `src/speak.ts`와 같은 방식으로 정함):
+읽어 주기를 Azure Speech나 Google Cloud Text-to-Speech(Chirp 3 HD)의 음성으로 한다(`server/src/tts.rs`, `server/src/tts/google.rs`, `src/web/cloud_speech.ts`, 웹에만 있음. 데스크톱은 시스템 음성 그대로). 설치는 [docs/iphone.md](docs/iphone.md) 5-8.
+- 환경 변수: `POPSEARCH_AZURE_SPEECH_KEY`, `POPSEARCH_AZURE_SPEECH_REGION`(기본 `koreacentral`, `[a-z0-9]+`가 아니면 시작을 거부), `POPSEARCH_GOOGLE_TTS_KEY`, `POPSEARCH_GOOGLE_TTS_REGION`(기본 `asia-northeast1`, `global`이면 앞머리 없는 `texttospeech.googleapis.com`, 그 밖에는 `https://<region>-texttospeech.googleapis.com`, `[a-z0-9-]+`가 아니면 시작을 거부). 서비스마다 키가 없으면 그 서비스만 꺼지고 각각 혼자서도 동작한다. 키는 `POPSEARCH_API_KEY`처럼 시작할 때 환경에서 지운다. 키와 읽을 글은 로그에 남기지 않는다.
+- 명령 `tts_voices`: 키가 있는 서비스의 목소리 `[{id, name, service: "Azure"|"Google", gender: "female"|"male"}]`, Azure가 먼저(없으면 `[]`).
+- `POST /api/tts` `{text, voice: <id>, rate?}`: 인증과 `X-PopSearch-Client` 헤더는 다른 `/api/*`와 같다. 키가 있는 서비스가 없으면 404, 글이 비었거나 3000자를 넘거나, 모르는 목소리이거나 그 서비스에 키가 없으면 400. `rate`는 읽는 속도로 0.5~2.0의 수(그 밖은 400), 없으면 1.0이며, 1.0이 아니면 SSML에서 글을 `<prosody rate="+20%">`(부호를 붙인 반올림 퍼센트)로 감싼다. `https://<region>.tts.speech.microsoft.com/cognitiveservices/v1`에 SSML(글은 XML 이스케이프, XML 1.0이 허용하지 않는 문자는 뺌)을 보내고 출력은 `raw-24khz-16bit-mono-pcm`. 200이면 받는 대로 `application/octet-stream`으로 넘기고(페이지가 끊기면 받기도 멈춤), 아니면 502(로그에는 상태 코드만).
+- Google 요청: `POST <host>/v1/text:synthesize`, 키는 `x-goog-api-key` 헤더(주소에 넣지 않음), 본문 `{input: {text}, voice: {languageCode, name}, audioConfig: {audioEncoding: "LINEAR16", sampleRateHertz: 24000, speakingRate}}`. 답은 base64 `audioContent`(WAV)이며 청크를 따라가 `data`의 PCM을 꺼낸다(16비트 모노 24000Hz가 아니면 오류). 소리를 다 만든 뒤에 답하므로 첫 문장(문장 끝은 `src/speak.ts`와 같음, 12자 미만이면 다음 문장까지)과 나머지를 동시에 따로 요청하고 순서대로 이어 보낸다. 요청당 5000바이트 제한 때문에 필요할 때만 더 나누며 동시에 4개까지. 첫 부분이 실패하면 502, 뒤 부분이 실패하면 거기서 오류로 끊는다. 페이지가 끊기면 모든 요청을 멈춘다.
+- `POST /api/tts/warm` `{voice?: <id>}`: 곧바로 204(본문이 없거나 모르는 목소리면 아무것도 하지 않음). 뒤에서 그 목소리의 서비스에 연결을 미리 열어 둔다: Azure는 `/cognitiveservices/voices/list`, Google은 `/v1/voices?languageCode=ko-KR`를 두 번 동시에(HTTP/1.1, 두 부분이 각각 연결을 씀) 끝까지 읽는다. 서비스마다 30초에 한 번까지, 연결은 90초 이상 유지. 페이지는 클라우드 목소리를 고른 상태에서 질문을 보낼 때, 마이크를 켤 때, 설정 화면을 열 때, 목소리를 바꿀 때 부른다.
+- 목소리 id와 이름(글의 언어는 `src/speak.ts`와 같은 방식으로 정함). Azure는 `azure-hyunsu`(남), `azure-soonbok`(여):
 
-| 언어 | 여자 | 남자 |
+| 언어 | `azure-soonbok` | `azure-hyunsu` |
 |---|---|---|
 | ko-KR | `ko-KR-SoonBokNeural` | `ko-KR-HyunsuNeural` |
 | ja-JP | `ja-JP-NanamiNeural` | `ja-JP-KeitaNeural` |
 | 그 밖(en-US) | `en-US-JennyNeural` | `en-US-GuyNeural` |
 
-- 설정: `읽어 주는 목소리` `시스템`(기본)·`여자`·`남자`(기기별 `localStorage` `popsearch.voice`, 저장소가 없으면 그 페이지의 메모리). `tts_available`이 `true`일 때만 보이며 다음 읽기부터 적용. 시스템이 아니면 읽을 글이 Microsoft Azure로 전송된다.
-- 설정: `읽는 속도` `1.0배`·`1.1배`·`1.2배`(기본)·`1.3배`·`1.5배`·`1.7배`(기기별 `localStorage` `popsearch.voice-rate`, 모르는 값은 기본값, 저장소가 없으면 그 페이지의 메모리). 소리로 읽을 수 있으면(음성 합성 지원 또는 `tts_available`) 보이며 다음 읽기부터 적용. 클라우드 음성은 `/api/tts`의 `rate`로, 시스템 음성(되돌림 포함)은 `utterance.rate`로 쓴다. 데스크톱은 속도 설정이 없다. 목소리·속도 선택 칸은 API 모델 `버전` 선택과 같은 모양이다.
+- Google은 `google-<이름 소문자>`이고 목소리 이름은 `<언어>-Chirp3-HD-<Name>`. 여: Achernar, Aoede, Autonoe, Callirrhoe, Despina, Erinome, Gacrux, Kore, Laomedeia, Leda, Pulcherrima, Sulafat, Vindemiatrix, Zephyr. 남: Achird, Algenib, Algieba, Alnilam, Charon, Enceladus, Fenrir, Iapetus, Orus, Puck, Rasalgethi, Sadachbia, Sadaltager, Schedar, Umbriel, Zubenelgenubi.
+- 설정: `읽어 주는 목소리` `시스템`(기본), 그다음 서비스별 묶음(`optgroup`)에 `Hyunsu (Azure)`·`SoonBok (Azure)`, `Kore (Google, 여)`·`Puck (Google, 남)` 꼴(기기별 `localStorage` `popsearch.voice`에 id, 예전 값 `female`은 `azure-soonbok`, `male`은 `azure-hyunsu`, 저장소가 없으면 그 페이지의 메모리). 저장한 목소리가 지금 목록에 없으면 시스템 음성을 쓰되 저장 값은 둔다. 목록이 비어 있지 않을 때만 보이며 다음 읽기부터 적용. 시스템이 아니면 읽을 글이 그 회사(Microsoft·Google)로 전송된다.
+- `미리 듣기`(목소리 칸 옆, 좁으면 선택 칸 아래): 정해 둔 짧은 글을 고른 목소리와 속도로 읽는다(누름 안에서 `🔊 듣기`와 같이 준비). 읽는 동안 `그만`. 다른 읽기를 멈추며, 다른 읽기·마이크·보내기·설정 화면 벗어나기가 이것을 멈춘다. 띠딩은 없고 답의 읽기 버튼에는 영향이 없다. 끝난 뒤에 `첫 소리 640ms`, 시스템 음성으로 되돌아갔으면 `시스템 음성으로 읽었습니다`를 작게 보인다(시스템 음성을 골랐으면 없음).
+- 설정: `읽는 속도` `1.0배`·`1.1배`·`1.2배`(기본)·`1.3배`·`1.5배`·`1.7배`(기기별 `localStorage` `popsearch.voice-rate`, 모르는 값은 기본값, 저장소가 없으면 그 페이지의 메모리). 소리로 읽을 수 있으면(음성 합성 지원 또는 `tts_voices`가 비어 있지 않음) 보이며 다음 읽기부터 적용. 클라우드 음성은 `/api/tts`의 `rate`로, 시스템 음성(되돌림 포함)은 `utterance.rate`로 쓴다. 데스크톱은 속도 설정이 없다. 목소리·속도 선택 칸은 API 모델 `버전` 선택과 같은 모양이다.
 - 재생: 받는 대로 Web Audio(`src/web/audio.ts`의 `AudioContext`를 알림 소리와 함께 씀)로 이어 붙인다. 약 120ms를 모으면 시작하고, 끊기면 지금보다 조금 뒤에서 이어 간다. 재생하는 동안 `navigator.audioSession`은 `"playback"`(무음 모드에서도 남), 끝나거나 멈추면 `"auto"`. 읽는 동안과 받는 동안에는 `AudioContext`를 멈추지 않는다. 마지막 조각이 끝나면 읽기가 끝난다.
 - 시스템 음성으로 되돌림: 2.5초 안에 소리가 시작되지 않으면(요청 오류, 데이터 없음, 소리 장치의 시계가 흐르지 않음) 요청을 끊고 시스템 음성으로 읽는다(오류·데이터 없음은 바로). 소리가 시작된 뒤의 오류는 받은 데까지 읽고 끝낸다.
-- 비용: 무료 등급(F0) 월 50만 자. HD 음성은 쓰지 않는다.
+- 비용: Azure는 무료 등급(F0) 월 50만 자(HD 음성은 쓰지 않는다). Google Chirp 3 HD는 월 100만 자 무료, 넘으면 100만 자당 US$30.
 
 ### 인증 (두 겹)
 1. Cloudflare Access: 본인 이메일만 허용. 터널 경로의 **Protect with Access**를 켜면 `cloudflared`도 서버에 넘기기 전에 토큰을 검사한다.

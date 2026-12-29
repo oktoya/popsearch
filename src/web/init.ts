@@ -469,7 +469,8 @@ export function initWeb(actions: WebActions): WebBar {
   hideRow("autostart", true);
   // Above the server update row.
   initAutoMicSetting();
-  initVoiceSetting();
+  // The bar exists by the time the preview is tapped.
+  initVoiceSetting(actions.stopReading, () => bar.refresh());
   initUpdate();
 
   const picker = document.createElement("input");

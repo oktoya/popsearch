@@ -109,6 +109,27 @@ body {
   min-width: 9em;
 }
 
+.web-voice-row {
+  align-items: flex-start;
+}
+
+.web-voice-controls {
+  display: flex;
+  flex: 1;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+}
+
+#web-voice {
+  max-width: 100%;
+}
+
+/* The same width while it says "그만". */
+html.web #web-voice-preview {
+  min-width: 6em;
+}
+
 #api-key {
   flex: 1;
   min-width: 0;
@@ -152,7 +173,8 @@ body {
 
 #hotkey-change,
 #hotkey-reset,
-#web-update {
+#web-update,
+#web-voice-preview {
   font-family: inherit;
   color: inherit;
   background: var(--q-bg);

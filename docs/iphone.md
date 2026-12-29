@@ -423,7 +423,9 @@ PC 브라우저(맥북 등)에서 카메라가 있으면 사진 버튼이 **카�
 
 #### 자연스러운 음성 쓰기 (선택)
 
-시스템 음성 대신 Microsoft Azure의 음성(여자·남자)으로 들을 수 있습니다. **고르면 읽을 글이 Microsoft로 전송됩니다.**
+시스템 음성 대신 Microsoft Azure나 Google Cloud의 음성으로 들을 수 있습니다. **고르면 읽을 글이 그 회사(Microsoft·Google)로 전송됩니다.** 둘 중 하나만 설정해도 되고 둘 다 설정해도 됩니다.
+
+**Azure**
 
 1. [Azure Portal](https://portal.azure.com)에서 **Speech** 리소스를 만듭니다. 지역은 **Korea Central**, 가격 계층은 **Free F0**(월 50만 자 무료)입니다.
 2. 리소스의 **키 및 엔드포인트**에서 **KEY 1**을 복사합니다.
@@ -441,7 +443,34 @@ POPSEARCH_AZURE_SPEECH_KEY=<KEY 1>
 ```
 
 5. `sudo docker compose up -d`를 실행합니다. 서버가 아직 옛 버전이면 `sudo docker compose pull`을 먼저 실행합니다(6).
-6. 웹 화면의 설정에서 **읽어 주는 목소리**를 `여자`나 `남자`로 고릅니다. 기기마다 따로 정하며, 이 선택 칸은 서버에 키가 있을 때만 보입니다(**읽는 속도**는 키가 없어도 보입니다).
+
+**Google**
+
+1. [Google Cloud 콘솔](https://console.cloud.google.com)에서 결제 계정이 연결된 프로젝트를 만들거나 고릅니다.
+2. 그 프로젝트에서 **Cloud Text-to-Speech API**를 사용 설정합니다.
+3. **API 및 서비스 → 사용자 인증 정보 → 사용자 인증 정보 만들기 → API 키**(APIs & Services → Credentials → Create credentials → API key)로 키를 만듭니다.
+4. 그 키의 **API 제한**을 **Cloud Text-to-Speech API** 하나로 제한합니다.
+5. 새 `compose.yaml`을 받고(위 Azure의 3), `.env`에 키를 넣은 뒤 `sudo docker compose up -d`를 실행합니다. 키는 `.env`에만 두고 다른 곳에 적거나 올리지 않습니다.
+
+```
+POPSEARCH_GOOGLE_TTS_KEY=<API 키>
+```
+
+접속 지역은 도쿄(`asia-northeast1`)가 기본입니다. 바꾸려면 `POPSEARCH_GOOGLE_TTS_REGION`을 넣습니다(`global`이면 전역 주소).
+
+비용은 월 100만 자까지 무료이고, 넘으면 100만 자당 US$30이 청구됩니다. 콘솔의 **결제 → 예산 및 알림**에서 예산 알림을 설정해 두세요.
+
+**고르기와 들어 보기**
+
+웹 화면의 설정에서 **읽어 주는 목소리**를 이름으로 고릅니다. 기기마다 따로 정하며, 이 선택 칸은 서버에 키가 있을 때만 보입니다(**읽는 속도**는 키가 없어도 보입니다).
+
+| 묶음 | 목소리 |
+|---|---|
+| Azure | `Hyunsu`(남), `SoonBok`(여) |
+| Google (Chirp 3 HD, 여) | Achernar, Aoede, Autonoe, Callirrhoe, Despina, Erinome, Gacrux, Kore, Laomedeia, Leda, Pulcherrima, Sulafat, Vindemiatrix, Zephyr |
+| Google (Chirp 3 HD, 남) | Achird, Algenib, Algieba, Alnilam, Charon, Enceladus, Fenrir, Iapetus, Orus, Puck, Rasalgethi, Sadachbia, Sadaltager, Schedar, Umbriel, Zubenelgenubi |
+
+옆의 **미리 듣기**를 누르면 고른 목소리와 속도로 짧은 글을 읽어 줍니다(다시 누르면 `그만`). 끝난 뒤에 첫 소리까지 걸린 시간이 작게 보이므로 비교할 수 있습니다.
 
 소리가 2.5초 안에 시작되지 않거나 오류가 나면 시스템 음성으로 읽습니다.
 

@@ -118,6 +118,8 @@ fn read_config() -> Result<Config, String> {
         tts: tts::Tts::from_values(
             env_value("POPSEARCH_AZURE_SPEECH_KEY"),
             env_value("POPSEARCH_AZURE_SPEECH_REGION"),
+            env_value("POPSEARCH_GOOGLE_TTS_KEY"),
+            env_value("POPSEARCH_GOOGLE_TTS_REGION"),
         )?,
         access,
         idle_limit: parse_idle_minutes(env_value("POPSEARCH_CLI_IDLE_MINUTES").as_deref())?,
@@ -133,6 +135,7 @@ fn main() {
         std::env::remove_var("ANTHROPIC_API_KEY");
         std::env::remove_var("POPSEARCH_API_KEY");
         std::env::remove_var("POPSEARCH_AZURE_SPEECH_KEY");
+        std::env::remove_var("POPSEARCH_GOOGLE_TTS_KEY");
         if is_set_but_empty(std::env::var_os("CLAUDE_CODE_OAUTH_TOKEN")) {
             std::env::remove_var("CLAUDE_CODE_OAUTH_TOKEN");
         }

@@ -16,6 +16,7 @@ import {
   isCloudSpeaking,
   speakCloud,
   stopCloudSpeech,
+  stopVoicePreview,
   warmCloudSpeech,
 } from "./web/cloud_speech";
 import { speak, stopSpeaking, isSpeaking, speechOutputSupported, unlockSpeech } from "./speak";
@@ -202,6 +203,8 @@ function markListenButton(voice: Voice) {
 function stopReading() {
   // Also when nothing is being read any more: its end chime may still be trying.
   cancelEndChime();
+  // The settings page's preview is a reading too.
+  if (IS_WEB) stopVoicePreview();
   const voice = readingVoice;
   if (!voice) return;
   // Cleared first: this end is not one "by itself".

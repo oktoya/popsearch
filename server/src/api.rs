@@ -166,7 +166,7 @@ fn run(app: &App, client: &str, cmd: &str, value: Value) -> Result<Value, Failur
         }
         // The key itself never leaves the server.
         "get_api_key" => reply(app.api_key.as_ref().map(|_| "server")),
-        "tts_available" => Ok(Value::Bool(app.tts.is_some())),
+        "tts_voices" => reply(app.tts.as_ref().map(|tts| tts.voices()).unwrap_or_default()),
         "get_system_prompt" => reply(provider_cli::SYSTEM_PROMPT),
         "history_add" => {
             let a: HistoryAdd = args(value)?;
