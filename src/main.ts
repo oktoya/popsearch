@@ -10,7 +10,8 @@ import { normalizeFences, modelDisplayName } from "./export";
 import { initHistoryPanel, type ConversationDetail } from "./history";
 import { IS_WEB } from "./platform";
 import { initWeb, type WebBar } from "./web/init";
-import { playChime } from "./web/chime";
+// showChimeCheck is temporary: the end chime on iOS (orders/20261229-2300)
+import { cancelEndChime, playEndChime, showChimeCheck } from "./web/chime";
 import { speak, stopSpeaking, isSpeaking, speechOutputSupported, unlockSpeech } from "./speak";
 
 const IS_MAC = navigator.userAgent.includes("Mac");
@@ -193,6 +194,8 @@ function markListenButton(voice: Voice) {
 }
 
 function stopReading() {
+  // Also when nothing is being read any more: its end chime may still be trying.
+  cancelEndChime();
   const voice = readingVoice;
   if (!voice) return;
   // Cleared first: this end is not one "by itself".
@@ -218,15 +221,18 @@ function readVoice(voice: Voice) {
     webBar?.refresh();
     if (chimeVoice === voice) {
       chimeVoice = null;
-      if (started) playEndChime();
+      chimeAfterReading(started);
     }
   });
   webBar?.refresh();
 }
 
 // Dropped, not postponed, while the mic listens: it would mix into it.
-function playEndChime() {
-  if (!webBar?.isListening()) playChime();
+function chimeAfterReading(started: boolean) {
+  // Temporary: the end chime on iOS (orders/20261229-2300)
+  if (!started) showChimeCheck("띠딩 점검: 읽기 시작 신호 없음");
+  else if (webBar?.isListening()) showChimeCheck("띠딩 점검: 마이크가 켜져 있음");
+  else playEndChime(showChimeCheck);
 }
 
 function addListenButton(actions: HTMLElement, voice: Voice) {
