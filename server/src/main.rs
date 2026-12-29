@@ -17,6 +17,7 @@ mod api;
 mod auth;
 mod hub;
 mod inbox;
+mod mic;
 mod proxy;
 mod records;
 mod service;
@@ -53,6 +54,8 @@ pub struct App {
     pub update_dir: Option<PathBuf>,
     /// Shared files and texts waiting for a page.
     pub inbox: inbox::Inbox,
+    /// The shortcut's request to turn the mic on.
+    pub mic: mic::Mic,
     /// Set to true once, when the server is shutting down.
     pub shutdown: watch::Receiver<bool>,
     /// Random per server start.
@@ -169,6 +172,7 @@ async fn run(config: Config) -> Result<(), String> {
         static_dir: config.static_dir,
         update_dir: config.update_dir,
         inbox: inbox::Inbox::default(),
+        mic: mic::Mic::default(),
         shutdown: shutdown_rx.clone(),
         boot: boot_id(),
     });
@@ -241,6 +245,7 @@ fn router(app: Arc<App>) -> Router {
         .route("/api/anthropic/v1/models", get(proxy::models))
         .route("/api/anthropic/{*rest}", any(not_found))
         .route("/api/inbox", post(inbox::receive))
+        .route("/api/mic", post(mic::receive))
         .route("/api/{*rest}", any(not_found))
         .route_layer(middleware::from_fn(require_client))
         .route("/api/events", get(api::events));

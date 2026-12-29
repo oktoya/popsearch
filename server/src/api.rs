@@ -233,6 +233,7 @@ fn run(app: &App, client: &str, cmd: &str, value: Value) -> Result<Value, Failur
             let items = app.inbox.take(Instant::now());
             Ok(items.into_iter().map(inbox::to_json).collect())
         }
+        "mic_take" => Ok(Value::Bool(app.mic.take(Instant::now()))),
         "inbox_count" => Ok(json!({ "count": app.inbox.count(Instant::now()) })),
         "web_update_status" => reply(update::status(app.update_dir.as_deref())),
         "web_update_start" => {

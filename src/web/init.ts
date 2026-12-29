@@ -2,8 +2,9 @@
 import type { ModelKey } from "../provider_api";
 import { unlockSpeech } from "../speak";
 import { initCamera } from "./camera";
-import { chimeEnabled, playChime, setChimeEnabled, unlockChime } from "./chime";
+import { playChime, unlockChime } from "./chime";
 import { initInbox } from "./inbox";
+import { autoMicEnabled, initMicSignal, isTouchDevice, setAutoMicEnabled } from "./mic_signal";
 import { initPaste } from "./paste";
 import { endsWithReadRequest } from "./read_request";
 import {
@@ -165,32 +166,30 @@ function barButton(id: string, content: string | Node, title: string, onClick: (
   return button;
 }
 
-// The "알림 소리" rows of the settings.
-function initChimeSetting() {
+// The settings rows of the mic that the shortcut turns on; only where its signal can be used.
+function initAutoMicSetting() {
+  if (!isTouchDevice() || !speechSupported()) return;
   const row = document.createElement("div");
   row.className = "setting-row";
   const label = document.createElement("label");
   const box = document.createElement("input");
-  box.id = "web-chime";
+  box.id = "web-auto-mic";
   box.type = "checkbox";
-  box.checked = chimeEnabled();
-  box.addEventListener("change", () => {
-    setChimeEnabled(box.checked);
-    if (!box.checked) return;
-    // A sample.
-    unlockChime();
-    playChime();
-  });
-  label.append(box, " 알림 소리");
+  box.checked = autoMicEnabled();
+  box.addEventListener("change", () => setAutoMicEnabled(box.checked));
+  label.append(box, " 동작 버튼으로 열 때 마이크 저절로 켜기");
   row.append(label);
   const note = document.createElement("div");
   note.className = "setting-msg setting-note";
-  note.textContent = "마이크가 준비되거나 말로 물은 답이 끝나면 띠딩 소리가 납니다";
+  note.textContent = "단축어에 마이크 신호를 넣었을 때만 동작합니다";
   document.getElementById("settings")!.append(row, note);
 }
 
 // The mic and the send button at the right end of the first bar row.
-function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebBar {
+function initVoiceSlot(
+  actions: WebActions,
+  sendButton: HTMLButtonElement,
+): WebBar & { startBySignal: () => void } {
   const input = document.getElementById("query") as HTMLTextAreaElement;
   const micButton = document.getElementById("mic-btn") as HTMLButtonElement;
   const supported = speechSupported();
@@ -269,6 +268,8 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
     if (!listening || ready) return;
     ready = true;
     markButton();
+    // Without a gesture iOS allows the sound only while the microphone is in use.
+    unlockChime();
     playChime();
   }
 
@@ -294,13 +295,14 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
     setListening(false);
   }
 
-  function startListening() {
+  // byTap: false when there is no gesture (the shortcut's signal).
+  function startListening(byTap = true) {
     cancelAutoSend();
     stoppedByTap = false;
     actions.stopReading();
     // Still inside the tap: the answer may be sent and read without another one.
-    unlockSpeech();
-    unlockChime();
+    if (byTap) unlockSpeech();
+    if (byTap) unlockChime();
     const before = input.value;
     const separator = before === "" || /\s$/.test(before) ? "" : " ";
     const started = startSpeech({
@@ -325,6 +327,17 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
       },
     });
     if (started) setListening(true);
+  }
+
+  // The mic asked for from outside the page: as a tap on it, but never a stop.
+  function startBySignal() {
+    if (listening || !supported || input.disabled) return;
+    const away = ["history", "history-view", "settings"].some(
+      (id) => !document.getElementById(id)!.hidden,
+    );
+    // Closing a page does not abort the listening; only showing one does.
+    if (away) actions.showChat();
+    startListening(false);
   }
 
   // Keeps the focus (and the on-screen keyboard) as it is.
@@ -357,7 +370,13 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
     dictated = false;
     return was;
   }
-  return { refresh, abortListening, isListening: () => listening, takeDictated };
+  return {
+    refresh,
+    abortListening,
+    isListening: () => listening,
+    takeDictated,
+    startBySignal,
+  };
 }
 
 // The web search switch at the right end of the thin line.
@@ -447,7 +466,7 @@ export function initWeb(actions: WebActions): WebBar {
   hideRow("capture-selection", true);
   hideRow("autostart", true);
   // Above the server update row.
-  initChimeSetting();
+  initAutoMicSetting();
   initUpdate();
 
   const picker = document.createElement("input");
@@ -542,5 +561,6 @@ export function initWeb(actions: WebActions): WebBar {
     ? handleFragment().catch(() => {})
     : actions.resume();
   initInbox(actions, voice.abortListening, ready);
+  initMicSignal(voice.startBySignal, ready);
   return bar;
 }

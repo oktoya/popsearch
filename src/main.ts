@@ -159,7 +159,7 @@ let pendingSave: {
   stopping?: boolean;
   // Web CLI only: the "ask" request, which a stop must not overtake.
   asked?: Promise<void>;
-  // Web only: asked by voice, so its end is told with a chime.
+  // Web only: asked by voice, so the end of its reading is told with a chime.
   spoken?: boolean;
 } | null = null;
 
@@ -185,8 +185,8 @@ interface Voice {
 let currentVoice: Voice | null = null;
 // The one being read now.
 let readingVoice: Voice | null = null;
-// Web only: a spoken turn has ended; the chime waits for the reading.
-let chimeAfterReading = false;
+// Web only: the automatic reading of a spoken turn; its natural end is told with a chime.
+let chimeVoice: Voice | null = null;
 
 function markListenButton(voice: Voice) {
   if (voice.button) voice.button.textContent = voice === readingVoice ? "■ 그만" : "🔊 듣기";
@@ -197,9 +197,8 @@ function stopReading() {
   if (!voice) return;
   // Cleared first: this end is not one "by itself".
   readingVoice = null;
-  // A stopped reading has no chime, now or when its answer ends.
-  chimeAfterReading = false;
-  if (pendingSave) pendingSave.spoken = false;
+  // A stopped reading has no chime.
+  chimeVoice = null;
   stopSpeaking();
   markListenButton(voice);
   webBar?.refresh();
@@ -210,16 +209,16 @@ function readVoice(voice: Voice) {
   stopReading();
   readingVoice = voice;
   markListenButton(voice);
-  speak(voice.text, () => {
+  speak(voice.text, (started) => {
     if (readingVoice !== voice) return;
     readingVoice = null;
     // As after an answer: an Escape meant to stop the reading is ignored.
     answerEndedAt = performance.now();
     markListenButton(voice);
     webBar?.refresh();
-    if (chimeAfterReading) {
-      chimeAfterReading = false;
-      playEndChime();
+    if (chimeVoice === voice) {
+      chimeVoice = null;
+      if (started) playEndChime();
     }
   });
   webBar?.refresh();
@@ -228,13 +227,6 @@ function readVoice(voice: Voice) {
 // Dropped, not postponed, while the mic listens: it would mix into it.
 function playEndChime() {
   if (!webBar?.isListening()) playChime();
-}
-
-// Web only: the chime for a spoken turn that has ended by itself.
-function chimeForEnd(save: typeof pendingSave) {
-  if (!IS_WEB || !save?.spoken || save.stopping) return;
-  if (readingVoice) chimeAfterReading = true;
-  else playEndChime();
 }
 
 function addListenButton(actions: HTMLElement, voice: Voice) {
@@ -254,7 +246,11 @@ function onVoice(text: string) {
   if (!pendingSave) return;
   currentVoice = { text };
   // Not into the web mic while it listens.
-  if (!pendingSave.resumed && !pendingSave.stopping && !webBar?.isListening()) readVoice(currentVoice);
+  if (!pendingSave.resumed && !pendingSave.stopping && !webBar?.isListening()) {
+    readVoice(currentVoice);
+    // After readVoice, which stops any reading before it.
+    if (pendingSave.spoken) chimeVoice = readingVoice;
+  }
 }
 
 async function stopAnswer() {
@@ -1339,7 +1335,6 @@ async function onDone(sources: Source[] = [], modelId?: string | null, savedId?:
   }
   const save = pendingSave;
   pendingSave = null;
-  chimeForEnd(save);
   if (save) {
     const meta = currentAnswer?.previousElementSibling;
     if (meta?.classList.contains("answer-meta")) {
@@ -1374,7 +1369,8 @@ function onError(message: string) {
   const save = pendingSave;
   const resumed = save?.resumed;
   pendingSave = null;
-  chimeForEnd(save);
+  // No chime for a turn that failed, though its reading goes on.
+  chimeVoice = null;
   if (currentAnswer) {
     currentRaw = "";
     if (settings.provider !== "api" && isAuthError(message)) {

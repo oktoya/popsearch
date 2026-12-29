@@ -124,6 +124,7 @@ mod tests {
             static_dir: dir,
             update_dir: None,
             inbox: Default::default(),
+            mic: Default::default(),
             shutdown: tokio::sync::watch::channel(false).1,
             boot: String::new(),
         })

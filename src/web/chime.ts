@@ -1,7 +1,5 @@
 // Web only: the short "띠딩" chime, made with Web Audio.
 
-// Whether the chime is on, kept on this device.
-const CHIME_KEY = "popsearch.chime";
 const NOTES_HZ = [880, 1320];
 const NOTE_S = 0.09;
 const ATTACK_S = 0.015;
@@ -13,27 +11,6 @@ const IDLE_MS = 1200;
 
 let context: AudioContext | null = null;
 let idleTimer = 0;
-// Used without storage.
-let enabled = true;
-
-export function chimeEnabled(): boolean {
-  try {
-    const saved = localStorage.getItem(CHIME_KEY);
-    if (saved !== null) enabled = saved !== "false";
-  } catch {
-    // No storage: this page's own memory.
-  }
-  return enabled;
-}
-
-export function setChimeEnabled(on: boolean) {
-  enabled = on;
-  try {
-    localStorage.setItem(CHIME_KEY, String(on));
-  } catch {
-    // As above.
-  }
-}
 
 function suspendLater(audio: AudioContext) {
   clearTimeout(idleTimer);
@@ -42,10 +19,9 @@ function suspendLater(audio: AudioContext) {
   }, IDLE_MS);
 }
 
-// Must be called synchronously in a user gesture: iOS plays no sound otherwise.
-// With the chime off the page's audio is left alone.
+// Must be called synchronously in a user gesture, or while the microphone is in use:
+// iOS plays no sound otherwise.
 export function unlockChime() {
-  if (!chimeEnabled()) return;
   try {
     context ??= new AudioContext();
     context.resume().catch(() => {});
@@ -72,7 +48,7 @@ function playNotes(audio: AudioContext) {
 
 export function playChime() {
   const audio = context;
-  if (!audio || !chimeEnabled()) return;
+  if (!audio) return;
   const askedAt = performance.now();
   try {
     // Also when it says "running": a suspension may still be on its way.

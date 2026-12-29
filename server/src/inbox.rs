@@ -823,6 +823,7 @@ mod tests {
             static_dir: data.0.clone(),
             update_dir: None,
             inbox,
+            mic: Default::default(),
             shutdown: tokio::sync::watch::channel(false).1,
             boot: String::new(),
         });
@@ -875,6 +876,20 @@ mod tests {
         let events = app.service.hub.events_after("page", 0);
         assert_eq!(events.len(), 1);
         assert!(events[0].data.contains(r#""event":"inbox""#));
+    }
+
+    #[tokio::test]
+    async fn mic_signal_needs_the_client_header() {
+        let data = Data::new();
+        let (app, url) = serve(&data).await;
+        let url = url.replace("/api/inbox", "/api/mic");
+        let request = || reqwest::Client::new().post(&url);
+        assert_eq!(send(request()).await.0, 403);
+        assert!(!app.mic.take(Instant::now()));
+
+        let (status, reply) = send(request().header(crate::CLIENT_HEADER, "shortcut")).await;
+        assert_eq!((status, reply), (200, json!({ "ok": true })));
+        assert!(app.mic.take(Instant::now()));
     }
 
     #[test]

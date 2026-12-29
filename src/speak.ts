@@ -8,7 +8,9 @@ interface Session {
   // Kept until they end: browsers garbage-collect queued utterances.
   utterances: SpeechSynthesisUtterance[];
   timer: number;
-  onEnd: () => void;
+  onEnd: (started: boolean) => void;
+  // Only an utterance event counts: a blocked queue may stay "pending" for good.
+  started: boolean;
 }
 
 let session: Session | null = null;
@@ -48,25 +50,24 @@ function end(ended: Session, cancel: boolean) {
       // nothing to cancel
     }
   }
-  ended.onEnd();
+  ended.onEnd(ended.started);
 }
 
-export function speak(text: string, onEnd: () => void) {
+// onEnd is told whether any utterance really started.
+export function speak(text: string, onEnd: (started: boolean) => void) {
   stopSpeaking();
   const parts = sentences(text);
   if (!speechOutputSupported() || parts.length === 0) {
-    onEnd();
+    onEnd(false);
     return;
   }
-  const current: Session = { utterances: [], timer: 0, onEnd };
+  const current: Session = { utterances: [], timer: 0, onEnd, started: false };
   session = current;
   const synth = window.speechSynthesis;
   const startedAt = performance.now();
-  // Only an utterance event counts: a blocked queue may stay "pending" for good.
-  let started = false;
   let idle = 0;
   const markStarted = () => {
-    started = true;
+    current.started = true;
   };
   try {
     const lang = language(text);
@@ -79,7 +80,10 @@ export function speak(text: string, onEnd: () => void) {
       utterance.onerror = () => end(current, true);
       current.utterances.push(utterance);
     }
-    current.utterances[current.utterances.length - 1].onend = () => end(current, false);
+    current.utterances[current.utterances.length - 1].onend = () => {
+      markStarted();
+      end(current, false);
+    };
     for (const utterance of current.utterances) synth.speak(utterance);
   } catch {
     end(current, true);
@@ -87,11 +91,11 @@ export function speak(text: string, onEnd: () => void) {
   }
   // "onend" may never come (Safari).
   current.timer = window.setInterval(() => {
-    if (!started && performance.now() - startedAt >= START_TIMEOUT_MS) {
+    if (!current.started && performance.now() - startedAt >= START_TIMEOUT_MS) {
       end(current, true);
     } else if (synth.speaking || synth.pending) {
       idle = 0;
-    } else if (started) {
+    } else if (current.started) {
       if (++idle >= 2) end(current, false);
     }
   }, POLL_MS);
@@ -108,6 +112,8 @@ window.addEventListener("pagehide", stopSpeaking);
 // that has not spoken in one.
 export function unlockSpeech() {
   if (unlockUtterance) return;
+  // Without a gesture (an automatic send) it would not count, and the one unlock is kept.
+  if (navigator.userActivation?.isActive === false) return;
   try {
     if (!speechOutputSupported()) return;
     const utterance = new SpeechSynthesisUtterance(" ");
