@@ -57,6 +57,8 @@ export interface WebBar {
   abortListening: () => void;
   // Whether the mic session is on (starting or hearing).
   isListening: () => boolean;
+  // Turns the mic on after a reading, without a gesture; false when it is not to be done now.
+  listenAgain: () => boolean;
   // Whether the input's text came from the mic; asked once, when it is sent.
   takeDictated: () => boolean;
 }
@@ -102,6 +104,8 @@ const MAX_QUESTION_CHARS = 8000;
 const ANSWER_END_GUARD_MS = 500;
 // A dictated question that is to be sent by itself goes after this long without new text.
 const AUTO_SEND_MS = 1500;
+// In a voice conversation it then waits for an answer in progress, looking this often.
+const ANSWER_WAIT_MS = 300;
 const FRAGMENT_MODELS: Record<string, ModelKey> = { h: "haiku", s: "sonnet", o: "opus" };
 
 // Decodes what it can; malformed sequences stay as they are, "+" stays "+".
@@ -286,9 +290,19 @@ function initVoiceSlot(
     const text = input.value;
     if (stoppedByTap || text.trim() === "") return;
     if (!endsWithReadRequest(text) && !actions.voiceTalk()) return;
-    autoSendTimer = window.setTimeout(() => {
-      if (input.value === text && !input.disabled && !actions.answering()) actions.submit();
-    }, AUTO_SEND_MS);
+    let waited = false;
+    const send = () => {
+      if (actions.answering() && actions.voiceTalk()) {
+        waited = true;
+        autoSendTimer = window.setTimeout(send, ANSWER_WAIT_MS);
+        return;
+      }
+      if (input.value !== text || input.disabled || actions.answering()) return;
+      // The voice conversation was ended meanwhile.
+      if (!actions.voiceTalk() && (waited || !endsWithReadRequest(text))) return;
+      actions.submit();
+    };
+    autoSendTimer = window.setTimeout(send, AUTO_SEND_MS);
   }
 
   function abortListening() {
@@ -334,15 +348,27 @@ function initVoiceSlot(
     if (started) setListening(true);
   }
 
+  function otherPageShown() {
+    return ["history", "history-view", "settings"].some(
+      (id) => !document.getElementById(id)!.hidden,
+    );
+  }
+
   // The mic asked for from outside the page: as a tap on it, but never a stop.
   function startBySignal() {
     if (listening || !supported || input.disabled) return;
-    const away = ["history", "history-view", "settings"].some(
-      (id) => !document.getElementById(id)!.hidden,
-    );
     // Closing a page does not abort the listening; only showing one does.
-    if (away) actions.showChat();
+    if (otherPageShown()) actions.showChat();
     startListening(false);
+  }
+
+  // The mic after a reading of a voice conversation: it does not get in the way of anything.
+  function listenAgain() {
+    if (listening || !supported || !actions.hasMicDevice()) return false;
+    if (input.disabled || input.value.trim() !== "") return false;
+    if (document.hidden || otherPageShown()) return false;
+    startListening(false);
+    return listening;
   }
 
   // Keeps the focus (and the on-screen keyboard) as it is.
@@ -380,6 +406,7 @@ function initVoiceSlot(
     abortListening,
     isListening: () => listening,
     takeDictated,
+    listenAgain,
     startBySignal,
   };
 }
@@ -538,6 +565,7 @@ export function initWeb(actions: WebActions): WebBar {
     abortListening: voice.abortListening,
     isListening: voice.isListening,
     takeDictated: voice.takeDictated,
+    listenAgain: voice.listenAgain,
   };
 
   // A newer fragment replaces one that is still starting its conversation.

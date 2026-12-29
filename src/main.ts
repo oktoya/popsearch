@@ -195,7 +195,8 @@ interface Voice {
 let currentVoice: Voice | null = null;
 // The one being read now.
 let readingVoice: Voice | null = null;
-// Web only: the automatic reading of a spoken turn; its natural end is told with a chime.
+// Web only: the automatic reading of a spoken turn; after its natural end the mic opens again in a
+// voice conversation, or a chime tells the end.
 let chimeVoice: Voice | null = null;
 // Web only: the turn's spoken version arrives in parts. Null before the first part and after
 // the whole text; reading is null when the first part was not read.
@@ -291,9 +292,12 @@ function readingEnded(voice: Voice, started: boolean) {
   }
 }
 
+// In a voice conversation the mic is turned on instead, and its ready chime is the one heard.
 // Dropped, not postponed, while the mic listens: it would mix into it.
 function chimeAfterReading(started: boolean) {
-  if (started && !webBar?.isListening()) playEndChime();
+  if (!started || webBar?.isListening()) return;
+  if (voiceTalk && webBar?.listenAgain()) return;
+  playEndChime();
 }
 
 function addListenButton(actions: HTMLElement, voice: Voice) {
