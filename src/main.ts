@@ -155,6 +155,20 @@ let pendingSave: {
   resumed?: boolean;
 } | null = null;
 
+// An answer is in progress: the input stays usable, only sending waits.
+let answering = false;
+
+function setAnswering(on: boolean) {
+  answering = on;
+  // The web's send button follows it.
+  webBar?.refresh();
+}
+
+// A touch device, where focusing the input opens the on-screen keyboard.
+function coarsePointer() {
+  return matchMedia("(pointer: coarse)").matches;
+}
+
 interface Turn {
   question: string;
   answer: string;
@@ -853,8 +867,22 @@ results.addEventListener(
 results.addEventListener("scroll", syncFollow, { passive: true });
 
 function enableInput(focus: boolean) {
+  setAnswering(false);
   input.disabled = false;
   if (focus) input.focus();
+}
+
+// At the end of an answer the user may be busy elsewhere: take the focus only from nowhere.
+function finishAnswer(focus: boolean) {
+  const active = document.activeElement;
+  enableInput(
+    focus &&
+      (!active || active === document.body) &&
+      !panel.isOpen() &&
+      !historyPanel.isOpen() &&
+      (window.getSelection()?.isCollapsed ?? true) &&
+      !(IS_WEB && coarsePointer()),
+  );
 }
 
 function send(text: string, model: ModelKey, toggleWeb = false) {
@@ -893,7 +921,13 @@ function send(text: string, model: ModelKey, toggleWeb = false) {
   prefixCode = null;
   modelOverride = null;
   autoGrow();
-  input.disabled = true;
+  setAnswering(true);
+  // Disabled when continuing from the history view.
+  const locked = input.disabled;
+  input.disabled = false;
+  // Closes the on-screen keyboard, so that it does not cover the answer.
+  if (IS_WEB && coarsePointer()) input.blur();
+  else if (locked) input.focus();
   follow = true;
   scrollToBottom();
   if (settings.provider === "api") {
@@ -1011,7 +1045,7 @@ function showResumed({ conversation, seen, running }: ResumeReply) {
       resumed: true,
     };
     appendTurn(buildQuestion(question, images), model, web);
-    input.disabled = true;
+    setAnswering(true);
   }
   follow = true;
   scrollToBottom();
@@ -1207,7 +1241,7 @@ async function onDone(sources: Source[] = [], modelId?: string | null, savedId?:
       }
     }
   }
-  enableInput(!save?.resumed);
+  finishAnswer(!save?.resumed);
 }
 
 function onError(message: string) {
@@ -1224,7 +1258,7 @@ function onError(message: string) {
     }
     currentAnswer.classList.add("error");
   }
-  enableInput(!resumed);
+  finishAnswer(!resumed);
 }
 
 function isAuthError(msg: string): boolean {
@@ -1437,12 +1471,16 @@ function submitQuery(toggleWeb: boolean) {
   const parsed = parseModel(input.value, attachments.length > 0);
   const text = parsed.text;
   if (text.trim() === "" && attachments.length === 0) return;
+  if (answering) {
+    showAttachError("답변이 끝나면 보낼 수 있습니다.");
+    return;
+  }
   if (IS_WEB) webBar?.abortListening();
   if (IS_WEB && resuming) {
     // The conversation it continues is not on the screen yet.
     resuming.then(() => {
       // A resumed answer in progress: the text stays in the input.
-      if (!input.disabled) submitQuery(toggleWeb);
+      if (!answering && !input.disabled) submitQuery(toggleWeb);
     });
     return;
   }
@@ -1723,6 +1761,7 @@ if (IS_WEB) {
     modelName: () => MODEL_NAMES[parseModel(input.value, attachments.length > 0).model],
     cycleModel,
     hasAttachments: () => attachments.length > 0,
+    answering: () => answering,
     hasMicDevice: () => micDevicePresent,
     addFiles,
     autoGrow,

@@ -26,6 +26,8 @@ export interface WebActions {
   modelName: () => string;
   cycleModel: () => void;
   hasAttachments: () => boolean;
+  // Whether an answer is in progress; nothing can be sent meanwhile.
+  answering: () => boolean;
   hasMicDevice: () => boolean;
   addFiles: (files: File[]) => void;
   autoGrow: () => void;
@@ -37,8 +39,8 @@ export interface WebActions {
 }
 
 export interface WebBar {
-  // Call whenever the input, the attachments, the mic device, web search or the model may
-  // have changed.
+  // Call whenever the input, the attachments, the mic device, web search, the model or
+  // whether an answer is in progress may have changed.
   refresh: () => void;
   abortListening: () => void;
 }
@@ -157,7 +159,7 @@ function initVoiceSlot(actions: WebActions, sendButton: HTMLButtonElement): WebB
     const hasContent = input.value.trim() !== "" || actions.hasAttachments();
     micButton.hidden = !(listening || (supported && actions.hasMicDevice()));
     // Disabled, not hidden: nothing appears under a finger about to tap the mic.
-    sendButton.disabled = !hasContent;
+    sendButton.disabled = !hasContent || actions.answering();
   }
 
   function setListening(on: boolean) {
