@@ -179,3 +179,5 @@ npm run tauri build -- --bundles app   # → src-tauri/target/release/bundle/mac
 누구나 무료로 쓸 수 있습니다. 개인용도 업무용도 되고, 내가 쓰려고 고쳐도 됩니다. 팔거나, 다른 곳에 다시 올리거나, 팝써치의 이름과 아이콘을 다른 제품에 쓰는 것은 허락이 필요합니다. 자세한 조건은 [LICENSE](LICENSE)에 있습니다.
 
 팝써치에 들어 있는 오픈소스와 각 라이선스는 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)에 있습니다. 팝써치는 Anthropic이 만들거나 보증하는 제품이 아닙니다.
+
+웹 버전이 쓰는 Claude Code는 팝써치의 일부가 아니라 Anthropic의 소프트웨어이며 [Anthropic의 약관](https://code.claude.com/docs/en/legal-and-compliance)을 따릅니다. 쓰려면 본인의 Claude 계정이 필요합니다. 2026년 12월 30일까지 만든 Docker 이미지에는 고치지 않은 Claude Code가 들어 있고, 그 뒤에 만든 이미지는 처음 켤 때 Anthropic이 올린 것을 내려받습니다.

@@ -15,6 +15,35 @@
 
 ## 2. 준비
 
+### 2-1. NAS에서 쓸 수 있는지 먼저 확인하기
+
+Cloudflare 설정을 시작하기 전에 확인하세요. 오래된 NAS는 CPU 때문에 안 될 수 있고, 그 여부는 직접 실행해 봐야 알 수 있습니다. NAS에 Container Manager(Docker)를 설치하고 SSH로 접속해 한 줄씩 실행합니다.
+
+CPU 종류를 확인합니다.
+
+```bash
+uname -m
+```
+
+Claude Code가 실행되는지 확인합니다. 시험용으로 내려받아 버전만 표시하고 끝나며, 로그인은 필요 없습니다. 받는 데 몇 분 걸릴 수 있습니다.
+
+```bash
+sudo docker run --rm node:22-bookworm-slim npx -y @anthropic-ai/claude-code@2.1.358 --version
+```
+
+| 결과 | 웹 버전을 쓸 수 있나 |
+|---|---|
+| `x86_64`이고 `2.1.358 (Claude Code)`가 나옴 | 쓸 수 있습니다. |
+| `x86_64`인데 `Illegal instruction`이 나오거나 버전이 나오지 않음 | CPU가 Claude Code를 지원하지 않는 것일 수 있습니다. CLI(구독) 방식은 쓸 수 없습니다. API 방식은 Claude Code를 쓰지 않으므로 될 수 있지만, 그런 NAS에서 시험해 보지는 못했습니다. |
+| `aarch64`, `armv7l` 등 | 쓸 수 없습니다. 팝써치 이미지는 x86-64용만 있습니다. |
+| Container Manager(Docker)를 설치할 수 없음 | 쓸 수 없습니다. 늘 켜 두는 x86-64 PC에 Docker를 설치해 쓰는 방법이 있습니다. |
+
+- 메모리는 4GB 이상이 좋습니다(Anthropic이 안내하는 Claude Code의 조건).
+- 팝써치는 Synology DS920+(x86-64)에서 쓰며 확인했습니다.
+- 확인이 끝나면 시험에 쓴 이미지를 지워도 됩니다: `sudo docker image rm node:22-bookworm-slim`
+
+### 2-2. 토큰과 키
+
 **CLI(구독) 방식**: Claude Code가 설치된 맥이나 PC에서 아래 명령을 실행해 로그인하고, 마지막에 나오는 토큰을 복사해 둡니다.
 
 ```bash
@@ -566,7 +595,9 @@ sudo docker compose up -d
 - 특정 버전으로 고정하거나 되돌리려면 `.env`의 `POPSEARCH_TAG`에 태그(예: GitHub 패키지 페이지의 `sha-xxxxxxx`)를 넣고 `sudo docker compose up -d`를 실행합니다.
 - 버튼은 `compose.yaml`을 내려받지 않고, 새 이미지가 없으면 `.env`를 고친 것도 적용하지 않습니다. `compose.yaml`이 바뀌었다면 NAS에서 다시 내려받고(4-1), `.env`를 고쳤다면 그대로 `sudo docker compose up -d`를 실행합니다.
 
-기록은 Docker 볼륨에 있습니다. `sudo docker compose down -v`는 볼륨까지 지우므로 쓰지 마세요.
+Claude Code는 팝써치와 따로 움직입니다. 2026년 12월 30일 뒤에 만든 이미지부터는 이미지에 들어 있지 않고, 처음 켤 때 정해진 버전을 한 번 받아 Docker 볼륨에 저장합니다. 받는 몇 분 동안은 CLI(구독) 방식의 답만 기다리면 됩니다. 그 뒤로는 팝써치를 업데이트해도 다시 받지 않고, 저절로 새 버전으로 바뀌지도 않습니다. `.env`에 `CLAUDE_CODE_OAUTH_TOKEN`이 없으면 받지 않습니다.
+
+기록과 Claude Code는 Docker 볼륨에 있습니다. `sudo docker compose down -v`는 볼륨까지 지우므로 쓰지 마세요.
 
 ## 7. 문제 해결
 
@@ -579,7 +610,8 @@ sudo docker compose up -d
 | 설정에 **읽어 주는 목소리** 칸이 없음 | 서버에 음성 키가 없습니다. 5-8의 **NAS에 키 넣기**에서 두 `grep` 결과(`4`와 `1`)를 확인하고 `sudo docker compose up -d`를 실행한 뒤 새로고침합니다. 업데이트 버튼만으로는 적용되지 않을 수 있습니다(6). |
 | 고른 목소리 대신 시스템 음성으로 읽음 | 2.5초 안에 소리를 받지 못했거나 오류가 난 것입니다. 설정의 **미리 듣기**로 확인합니다. 계속되면 키가 맞는지, Azure는 지역과 무료 사용량, Google은 API 사용 설정·키의 API 제한·결제 계정을 확인하고 `sudo docker compose logs --tail=50 popsearch`를 봅니다. |
 | CLI 답변이 401 또는 로그인 오류 | 토큰이 틀렸거나 만료됐습니다. 맥이나 PC에서 `claude setup-token`을 다시 실행해 `.env`의 `CLAUDE_CODE_OAUTH_TOKEN`을 바꾸고 `sudo docker compose up -d`를 실행합니다. |
-| Claude Code 버전을 올린 뒤 `Illegal instruction` | 새 버전이 NAS의 CPU에서 돌지 않는 것입니다. 이미지의 Claude Code 버전은 `Dockerfile`의 `CLAUDE_CODE_VERSION` 기본값이며 GitHub Actions가 빌드합니다. 바로 복구하려면 `.env`의 `POPSEARCH_TAG`에 전에 잘 동작하던 `sha-xxxxxxx`(GitHub 패키지 페이지)를 넣고 `sudo docker compose up -d`를 실행합니다. 근본적으로 고치려면 `Dockerfile`의 기본값을 2.1.358로 되돌려 푸시하고, 새 이미지가 빌드된 뒤 `POPSEARCH_TAG`를 비우고 업데이트 버튼을 누릅니다. |
+| "Claude Code를 내려받는 중입니다"가 계속 나오거나 "설치하지 못했습니다"가 나옴 | 처음 켤 때 Claude Code(약 170MB)를 한 번 받습니다. 몇 분이 지나도 그대로면 `sudo docker compose logs popsearch`에서 `claude-code:`로 시작하는 줄의 이유를 확인합니다. NAS의 인터넷 연결이나 저장 공간(약 500MB)이 문제일 수 있습니다. 받지 못하면 저절로 다시 시도합니다. "설치하지 못했습니다"가 나왔다면 원인을 고친 뒤 `sudo docker compose restart popsearch`를 실행합니다. |
+| "이 서버의 CPU에서는 Claude Code가 실행되지 않습니다" 또는 `Illegal instruction` | NAS의 CPU에서 그 버전의 Claude Code가 돌지 않는 것입니다. 설정에서 API 방식을 고르면 계속 쓸 수 있습니다. 잘 되다가 업데이트한 뒤에 생겼다면 `.env`의 `POPSEARCH_TAG`에 전에 잘 동작하던 `sha-xxxxxxx`(GitHub 패키지 페이지)를 넣고 `sudo docker compose up -d`를 실행해 되돌립니다. 버전은 `Dockerfile`의 `CLAUDE_CODE_VERSION`이 정합니다(2.1.358은 DS920+에서 확인). |
 | 공유 단축어가 403 또는 HTML 로그인 화면을 받음 | 서비스 토큰 헤더(`CF-Access-Client-Id`, `CF-Access-Client-Secret`)의 이름과 값, Access 애플리케이션의 **Service Auth** 정책, `x-popsearch-client` 헤더를 확인합니다(5-6). |
 | 공유 단축어에 "지원하지 않는 파일 형식입니다 (…)"가 나옴 | 괄호 안이 서버가 받은 형식과 확장자입니다. 받는 종류(5-6)인지, 단축어의 요청 본문이 **파일** = **반복 항목**인지 확인합니다. |
 | 서버가 403을 돌려줌 | `CF_ACCESS_TEAM_DOMAIN` 또는 `CF_ACCESS_AUD`가 Access 애플리케이션과 다릅니다. 팀 도메인에 `https://`나 `/`가 붙지 않았는지도 확인하고, 고친 뒤 `sudo docker compose up -d`를 실행합니다. |

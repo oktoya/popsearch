@@ -38,6 +38,30 @@ impl provider_cli::Host for ServerHost {
     }
 }
 
+/// What to answer while `claude` is missing, from the state word `start.sh` wrote.
+fn missing_claude_message(state: &str) -> Option<&'static str> {
+    match state.trim() {
+        "downloading" => Some(
+            "Claude Code를 내려받는 중입니다. 처음 한 번만 받으며 몇 분 걸릴 수 있습니다. 잠시 뒤 다시 물어보세요.",
+        ),
+        "no-token" => Some(
+            "CLI(구독) 방식을 쓰려면 NAS의 .env에 CLAUDE_CODE_OAUTH_TOKEN을 넣고 sudo docker compose up -d를 실행하세요.",
+        ),
+        "cannot-run" => Some(
+            "이 서버의 CPU에서는 Claude Code가 실행되지 않습니다. 설정에서 API 방식을 고르세요.",
+        ),
+        "failed" => Some(
+            "Claude Code를 설치하지 못했습니다. NAS에서 sudo docker compose logs popsearch를 실행해 claude-code:로 시작하는 줄을 확인하세요.",
+        ),
+        _ => None,
+    }
+}
+
+fn claude_state_message() -> Option<&'static str> {
+    let dir = std::path::PathBuf::from(std::env::var_os("POPSEARCH_CLAUDE_DIR")?);
+    missing_claude_message(&std::fs::read_to_string(dir.join("state")).ok()?)
+}
+
 struct RealCli {
     manager: provider_cli::Manager,
     host: ServerHost,
@@ -45,6 +69,13 @@ struct RealCli {
 
 impl Cli for RealCli {
     fn ask(&self, model: &str, web: bool, text: &str, attachments: &[AttachmentInput]) {
+        if provider_cli::find_claude_bin().is_none()
+            && let Some(message) = claude_state_message()
+        {
+            let payload = serde_json::json!({ "message": message });
+            self.host.hub.emit("popsearch://error", payload);
+            return;
+        }
         self.manager.ask(&self.host, model, web, text, attachments);
     }
 
@@ -330,6 +361,21 @@ mod tests {
             attachments: Vec::new(),
             record: None,
         }
+    }
+
+    #[test]
+    fn messages_while_claude_is_missing() {
+        // `start.sh` ends the word with a newline.
+        for (state, part) in [
+            ("downloading\n", "내려받는 중"),
+            ("no-token\n", "CLAUDE_CODE_OAUTH_TOKEN"),
+            ("cannot-run\n", "실행되지 않습니다"),
+            ("failed\n", "설치하지 못했습니다"),
+        ] {
+            assert!(missing_claude_message(state).unwrap().contains(part));
+        }
+        assert_eq!(missing_claude_message(""), None);
+        assert_eq!(missing_claude_message("other"), None);
     }
 
     #[test]

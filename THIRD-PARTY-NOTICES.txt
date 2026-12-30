@@ -411,7 +411,8 @@ Node.js와 Debian 패키지의 라이선스는 이미지 안의 다음 위치에
   Node.js: /usr/local/LICENSE
   Debian 패키지: /usr/share/doc/<패키지 이름>/copyright
 
-Claude Code는 오픈소스가 아니라 Anthropic PBC의 소프트웨어이며 Anthropic의 약관을 따릅니다.
+웹 버전이 쓰는 Claude Code는 이미지에 들어 있지 않고, 처음 켤 때 Anthropic이 npm에 올린 것을 내려받습니다.
+오픈소스가 아니라 Anthropic PBC의 소프트웨어이며 Anthropic의 약관을 따릅니다.
   https://code.claude.com/docs/en/legal-and-compliance
 
 ==============================================================================

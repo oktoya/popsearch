@@ -24,8 +24,11 @@ ARG CLAUDE_CODE_VERSION=2.1.358
 RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
-RUN npm i -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
-    && npm cache clean --force
+# Claude Code is not in the image: it is Anthropic's software, not ours to redistribute in a
+# public image. start.sh downloads it into the data volume on the first start.
+ENV POPSEARCH_CLAUDE_VERSION=$CLAUDE_CODE_VERSION POPSEARCH_CLAUDE_DIR=/data/claude-code
+ENV PATH=/data/claude-code/$POPSEARCH_CLAUDE_VERSION/bin:$PATH
+COPY server/start.sh /app/start.sh
 COPY LICENSE THIRD-PARTY-NOTICES.txt /usr/share/doc/popsearch/
 COPY --from=server /app/server/target/release/popsearch-server /usr/local/bin/popsearch-server
 COPY --from=web /app/dist-web /app/web
@@ -38,4 +41,4 @@ USER node
 EXPOSE 8080
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
     CMD ["node", "-e", "fetch('http://127.0.0.1:8080/healthz').then((r) => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
-CMD ["popsearch-server"]
+CMD ["sh", "/app/start.sh"]
