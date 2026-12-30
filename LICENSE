@@ -1,0 +1,76 @@
+팝써치(PopSearch) 사용 조건
+
+Copyright (c) 2026 OKTO
+
+이 문서에서 "팝써치"는 이 저장소의 소스 코드와 문서, 아이콘, 그리고 여기서 만든
+실행 파일, 설치 파일, Docker 이미지를 말합니다. 팝써치를 내려받거나 쓰면 아래
+조건에 동의한 것으로 봅니다.
+
+1. 해도 되는 것
+
+  - 누구나 무료로 설치하고 쓸 수 있습니다. 개인용도 업무용도 됩니다.
+  - 내 기기 여러 대와 내 서버에 설치하고, 백업용으로 복사할 수 있습니다.
+  - 소스를 읽고, 내가(또는 내 회사 안에서) 쓰려고 고치고 빌드할 수 있습니다.
+  - 팝써치를 소개하는 글과 영상을 만들고, 화면 캡처를 싣고, 공식 주소를 알려도
+    됩니다.
+
+2. 저작권자의 허락 없이는 안 되는 것
+
+  - 팝써치나 고친 버전을 팔거나, 돈을 받고 빌려주거나, 유료 서비스로 제공하는 것
+  - 팝써치나 고친 버전을 다른 곳에 올리거나 다른 사람에게 나눠 주는 것.
+    대신 공식 주소를 알려 주세요: https://github.com/oktoya/popsearch
+  - 팝써치를 자기가 만든 것처럼 내세우거나, 팝써치의 이름과 아이콘을 다른 제품에
+    쓰는 것
+  - 저작권 표시, 이 문서, 오픈소스 고지를 지우는 것
+
+3. GitHub 기능
+
+  GitHub에서 저장소를 보고 포크하는 것은 GitHub 이용약관이 정한 대로 할 수
+  있습니다. 포크에서 실행 파일이나 Docker 이미지를 따로 배포하는 것은 2번에
+  해당합니다.
+
+4. 오픈소스와 다른 회사의 소프트웨어
+
+  팝써치에 들어 있는 오픈소스에는 이 조건이 아니라 각자의 라이선스가 적용됩니다.
+  목록과 전문은 THIRD-PARTY-NOTICES.txt에 있습니다. 이 조건은 그 라이선스가 주는
+  권리를 줄이지 않습니다.
+
+5. Claude 계정과 비용
+
+  답변과 음성은 사용하는 사람의 Claude 계정, API 키, 클라우드 키로 만들어집니다.
+  그 비용과 각 회사의 약관을 지키는 일은 사용하는 사람의 몫입니다. 팝써치는
+  Anthropic이 만들거나 보증하는 제품이 아닙니다.
+
+6. 보내 주신 코드와 의견
+
+  코드나 의견을 보내 주시면, 그것을 팝써치에 넣어 고치고 배포해도 된다고 허락하신
+  것으로 봅니다.
+
+7. 보증과 책임
+
+  팝써치는 있는 그대로 제공하며, 특정한 목적에 맞는지나 오류가 없는지를 보증하지
+  않습니다. 팝써치를 쓰다가 생긴 손해는 법이 허용하는 범위에서 책임지지 않습니다.
+  AI의 답변은 틀릴 수 있으니 중요한 내용은 직접 확인하세요.
+
+8. 조건의 끝과 변경
+
+  이 조건을 어기면 위의 허락은 끝납니다. 조건이 바뀌면 바뀐 뒤에 나온 버전부터
+  적용되고, 이미 받은 버전에는 받을 때의 조건이 그대로 적용됩니다. 이 조건은
+  대한민국 법을 따릅니다.
+
+문의와 허락 요청: https://github.com/oktoya/popsearch/issues
+
+------------------------------------------------------------------------------
+
+Summary in English (the Korean text above is the binding version)
+
+PopSearch is free to use for anyone, for personal and business purposes. You may
+read the source, and modify and build it for your own use or within your company.
+Without permission you may not sell it, offer it as a paid service, redistribute
+it or modified versions of it, present it as your own work, or use its name or
+icon for another product. Please share the official link instead:
+https://github.com/oktoya/popsearch
+Viewing and forking on GitHub are allowed as set out in GitHub's Terms of Service.
+Open-source components are covered by their own licenses, listed in
+THIRD-PARTY-NOTICES.txt. PopSearch is not made or endorsed by Anthropic. It is
+provided "as is", without warranty of any kind, to the extent permitted by law.

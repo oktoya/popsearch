@@ -173,3 +173,9 @@ npm run tauri build -- --bundles app   # → src-tauri/target/release/bundle/mac
   - 또는 터미널에서 `xattr -dr com.apple.quarantine /Applications/PopSearch.app`
 - CLI 방식을 쓰려면 그 맥에도 Claude Code를 설치하고 로그인해 두세요. API 방식은 설정에 키를 넣으면 됩니다.
 - 자동 실행은 그 맥에서 처음 실행할 때 등록됩니다.
+
+## 라이선스
+
+누구나 무료로 쓸 수 있습니다. 개인용도 업무용도 되고, 내가 쓰려고 고쳐도 됩니다. 팔거나, 다른 곳에 다시 올리거나, 팝써치의 이름과 아이콘을 다른 제품에 쓰는 것은 허락이 필요합니다. 자세한 조건은 [LICENSE](LICENSE)에 있습니다.
+
+팝써치에 들어 있는 오픈소스와 각 라이선스는 [THIRD-PARTY-NOTICES.txt](THIRD-PARTY-NOTICES.txt)에 있습니다. 팝써치는 Anthropic이 만들거나 보증하는 제품이 아닙니다.
