@@ -26,6 +26,7 @@ RUN apt-get update \
     && rm -rf /var/lib/apt/lists/*
 RUN npm i -g @anthropic-ai/claude-code@${CLAUDE_CODE_VERSION} \
     && npm cache clean --force
+COPY LICENSE THIRD-PARTY-NOTICES.txt /usr/share/doc/popsearch/
 COPY --from=server /app/server/target/release/popsearch-server /usr/local/bin/popsearch-server
 COPY --from=web /app/dist-web /app/web
 RUN mkdir /data && chown node:node /data

@@ -9,3 +9,4 @@
 - 실행: `npm run tauri dev`. GUI 동작(단축키·창)은 실행해서 확인한다.
 - 플랫폼별 코드는 `#[cfg(target_os = ...)]`로 나누고, Windows 동작을 먼저 완성한다. macOS 경로도 컴파일되도록 둔다.
 - 릴리스: Windows 파일은 Windows PC에서, macOS 파일(`PopSearch_<버전>_aarch64_macos.zip`)은 맥에서 빌드해 같은 GitHub 릴리스에 올린다. 릴리스 설명을 고칠 때는 먼저 `gh release view <태그>`로 기존 내용을 읽고 그 위에서 고친다. 다른 PC가 넣은 항목(macOS 다운로드 안내, 맥 수정 사항 등)은 지우지 않는다.
+- 라이브러리를 더하거나 버전을 올렸으면 `npm run notices:check`로 확인하고, 다르면 `npm run notices`로 고지를 다시 만들어 함께 커밋한다. 릴리스에는 `LICENSE`와 `THIRD-PARTY-NOTICES.txt`도 올린다(포터블 파일에는 고지가 들어 있지 않다).

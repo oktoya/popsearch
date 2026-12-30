@@ -46,8 +46,15 @@ server/         웹 서버 (popsearch-server, Rust). provider_cli·history·og·
 web-public/     웹 매니페스트와 아이콘
 Dockerfile, compose.yaml, .env.example  NAS 배포
 .github/workflows/docker.yml  웹 서버 이미지 빌드(GHCR)
+LICENSE, THIRD-PARTY-NOTICES.txt  사용 조건, 오픈소스 고지
+scripts/notices.mjs  오픈소스 고지 만들기(`npm run notices`)와 목록 확인(`npm run notices:check`)
 ```
 두 공급자는 같은 이벤트를 프론트로 보낸다: `chunk {text}`, `done {usage?}`, `error {message}`.
+
+## 라이선스와 오픈소스 고지
+- 팝써치는 무료로 공개한다. 사용 조건은 `LICENSE`(무료 사용과 자기 사용을 위한 수정 허용, 판매·재배포·이름과 아이콘 사용은 허락 필요).
+- `THIRD-PARTY-NOTICES.txt`는 Windows·macOS 앱과 웹 서버의 Rust 라이브러리, 화면 코드의 npm 라이브러리를 담는다. `scripts/notices.mjs`가 만들며 손으로 고치지 않는다. 라이선스 파일이 없는 라이브러리의 원문은 `scripts/notices/`에 둔다. 라이선스를 알 수 없거나 GPL 계열만 쓰는 라이브러리가 있으면 멈춘다.
+- 고지는 화면에 넣지 않고 파일로만 함께 준다(2026-12-30 결정): 설치본은 설치 폴더, macOS는 앱 안의 `Contents/Resources`(`bundle.resources`), 포터블은 릴리스 페이지, Docker 이미지는 `/usr/share/doc/popsearch/`(고지 때문에 웹 이미지를 새로 빌드하지 않으며, 웹에 다른 변경이 있어 빌드할 때 함께 들어간다).
 
 ## CLI 공급자 메모 (2026-11-17 실측)
 - 실행 인자: `-p --model <m> --tools "" --strict-mcp-config --setting-sources "" --disable-slash-commands --no-session-persistence --system-prompt <p> --input-format stream-json --output-format stream-json --include-partial-messages --verbose`
@@ -193,7 +200,7 @@ Dockerfile, compose.yaml, .env.example  NAS 배포
 ### 키 처리
 - API 키는 `POPSEARCH_API_KEY`로 서버에만 있고 브라우저로 보내지 않는다(`get_api_key`는 `server` 또는 `null`).
 - `ANTHROPIC_API_KEY`라는 이름은 쓰지 않는다(`claude` 자식 프로세스가 API로 과금하게 된다). 서버는 시작할 때 두 변수를 환경에서 지운다.
-- CLI 토큰은 `CLAUDE_CODE_OAUTH_TOKEN`(`claude setup-token`). Claude Code는 2.1.358로 고정하고 자동 업데이트를 끈다.
+- CLI 토큰은 `CLAUDE_CODE_OAUTH_TOKEN`(`claude setup-token`). Claude Code는 이미지에 2.1.358로 고정해 넣고 자동 업데이트를 끈다. NAS에서 잘 도는 버전이면 최신이 아니어도 그대로 쓰고, 새 모델이나 오류 때문에 필요할 때만 `Dockerfile`의 `CLAUDE_CODE_VERSION`을 바꾼다(2026-12-30 결정).
 - `POPSEARCH_AZURE_SPEECH_KEY`·`POPSEARCH_GOOGLE_TTS_KEY`(클라우드 음성)도 서버에만 있고 시작할 때 환경에서 지운다.
 - 질문·답·키·토큰은 로그에 남기지 않는다.
 
