@@ -1,8 +1,9 @@
 #!/bin/sh
 # Starts the server at once. Claude Code is not part of the image: if it is missing, it is
-# downloaded in the background into $POPSEARCH_CLAUDE_DIR/$POPSEARCH_CLAUDE_VERSION (on the data
-# volume). $POPSEARCH_CLAUDE_DIR/state holds one word for the server while `claude` is missing:
-# downloading, no-token, cannot-run or failed.
+# downloaded in the background into $POPSEARCH_CLAUDE_DIR/$POPSEARCH_CLAUDE_VERSION (on its own
+# volume). $POPSEARCH_CLAUDE_DIR/current is a relative link to the version in use, so that the path
+# $POPSEARCH_CLAUDE_DIR/current/bin/claude stays the same. $POPSEARCH_CLAUDE_DIR/state holds one word for the
+# server while `claude` is missing: downloading, no-token, cannot-run or failed.
 # No `set -e`: nothing here may keep the server from starting.
 
 version=${POPSEARCH_CLAUDE_VERSION:-}
@@ -14,6 +15,29 @@ log() {
 
 set_state() {
     printf '%s\n' "$1" > "$dir/state.tmp" && mv -f "$dir/state.tmp" "$dir/state"
+}
+
+# Points `current` at the wanted version. Relative: other containers may mount the folder elsewhere.
+set_current() {
+    [ "$(readlink "$dir/current")" = "$version" ] && return 0
+    rm -rf "$dir/tmp.current"
+    # The rename replaces the old link atomically.
+    ln -s "$version" "$dir/tmp.current" && mv -T -f "$dir/tmp.current" "$dir/current" && return 0
+    rm -f "$dir/tmp.current"
+    log "cannot point current at version $version"
+    return 1
+}
+
+# For a start with the wanted version present. Old versions are removed only here, not right after
+# an install: a program in another container may still be running from them.
+tidy() {
+    set_current || return
+    rm -rf "$dir"/tmp.*
+    for old in "$dir"/[0-9]*; do
+        if [ -d "$old" ] && [ "$old" != "$dir/$version" ]; then
+            rm -rf "$old"
+        fi
+    done
 }
 
 # One attempt. 0: finished (installed, or this CPU cannot run it), 1: the download failed,
@@ -47,15 +71,13 @@ install_once() {
         return 0
     fi
     [ "$code" -eq 0 ] || return 2
+    # mktemp made it 700, and other containers may use it as another user.
+    chmod 755 "$tmp"
     rm -rf "${dir:?}/$version"
     mv "$tmp" "$dir/$version" || return 1
+    set_current
     rm -f "$dir/state"
     log "version $version is installed"
-    for old in "$dir"/[0-9]*; do
-        if [ -d "$old" ] && [ "$old" != "$dir/$version" ]; then
-            rm -rf "$old"
-        fi
-    done
 }
 
 install_loop() {
@@ -89,9 +111,12 @@ install_loop() {
 }
 
 if [ -n "$version" ] && [ -n "$dir" ]; then
-    mkdir -p "$dir"
-    if [ -x "$dir/$version/bin/claude" ]; then
+    mkdir -p "$dir" 2> /dev/null
+    if [ ! -d "$dir" ] || [ ! -w "$dir" ]; then
+        log "cannot write $dir"
+    elif [ -x "$dir/$version/bin/claude" ]; then
         rm -f "$dir/state"
+        tidy
     else
         case ${CLAUDE_CODE_OAUTH_TOKEN:-} in
             *[![:space:]]*)

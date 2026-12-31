@@ -52,6 +52,8 @@ services:
       POPSEARCH_UPDATE_DIR: /update
     volumes:
       - popsearch-data:/data
+      # Claude Code만 든 볼륨. 다른 컨테이너가 읽기 전용으로 연결해 같이 쓸 수 있다 (docs/iphone.md).
+      - popsearch-claude:/claude
       - popsearch-update:/update
     stop_grace_period: 10s
     logging: *logging
@@ -144,3 +146,6 @@ services:
 volumes:
   popsearch-data:
   popsearch-update:
+  # 다른 프로젝트에서 external 볼륨으로 가리킬 수 있게 이름을 고정한다.
+  popsearch-claude:
+    name: popsearch-claude

@@ -200,7 +200,7 @@ scripts/notices.mjs  오픈소스 고지 만들기(`npm run notices`)와 목록 
 ### 키 처리
 - API 키는 `POPSEARCH_API_KEY`로 서버에만 있고 브라우저로 보내지 않는다(`get_api_key`는 `server` 또는 `null`).
 - `ANTHROPIC_API_KEY`라는 이름은 쓰지 않는다(`claude` 자식 프로세스가 API로 과금하게 된다). 서버는 시작할 때 두 변수를 환경에서 지운다.
-- CLI 토큰은 `CLAUDE_CODE_OAUTH_TOKEN`(`claude setup-token`). Claude Code는 2.1.358로 고정하고 자동 업데이트를 끈다. 공개 이미지에는 넣지 않고(Anthropic의 소프트웨어라서), 컨테이너가 켜질 때 `server/start.sh`가 없으면 npm에서 받아 `/data/claude-code/<버전>/`에 둔다. 서버는 기다리지 않고 바로 시작하며, 상태(`/data/claude-code/state`: `downloading`·`no-token`·`cannot-run`·`failed`)에 따라 CLI 질문에 안내를 돌려준다. 토큰이 없으면 받지 않고, 받기에 실패하면 간격을 늘려 다시 시도하고, 받은 것이 실행되지 않으면 세 번까지만 다시 받는다(CPU가 지원하지 않는 경우는 바로 그만둔다). `compose.yaml`은 그대로라 업데이트 버튼만으로 적용된다. NAS에서 잘 도는 버전이면 최신이 아니어도 그대로 쓰고, 새 모델이나 오류 때문에 필요할 때만 `Dockerfile`의 `CLAUDE_CODE_VERSION`을 바꾼다(2026-12-30 결정).
+- CLI 토큰은 `CLAUDE_CODE_OAUTH_TOKEN`(`claude setup-token`). Claude Code는 2.1.358로 고정하고 자동 업데이트를 끈다. 공개 이미지에는 넣지 않고(Anthropic의 소프트웨어라서), 컨테이너가 켜질 때 `server/start.sh`가 없으면 npm에서 받아 전용 볼륨 `popsearch-claude`(`/claude/<버전>/`)에 둔다. 쓰는 버전은 상대 심볼릭 링크 `/claude/current`가 가리키고, 새 버전이 실행되는 것을 확인한 뒤에만 바꾼다(그때까지는 전 버전을 쓴다). 예전 버전 폴더는 다음에 켤 때 지운다. 기록(`/data`)과 볼륨을 나눈 것은 다른 컨테이너가 Claude Code만 읽기 전용으로 함께 쓰게 하기 위해서다(2026-12-31 결정). 서버는 기다리지 않고 바로 시작하며, 상태(`/claude/state`: `downloading`·`no-token`·`cannot-run`·`failed`)에 따라 CLI 질문에 안내를 돌려준다. 토큰이 없으면 받지 않고, 받기에 실패하면 간격을 늘려 다시 시도하고, 받은 것이 실행되지 않으면 세 번까지만 다시 받는다(CPU가 지원하지 않는 경우는 바로 그만둔다). `compose.yaml`에 이 볼륨이 없어도 동작하지만, 그때는 컨테이너 안에 받으므로 컨테이너를 새로 만들 때마다 다시 받는다. NAS에서 잘 도는 버전이면 최신이 아니어도 그대로 쓰고, 새 모델이나 오류 때문에 필요할 때만 `Dockerfile`의 `CLAUDE_CODE_VERSION`을 바꾼다(2026-12-30 결정).
 - `POPSEARCH_AZURE_SPEECH_KEY`·`POPSEARCH_GOOGLE_TTS_KEY`(클라우드 음성)도 서버에만 있고 시작할 때 환경에서 지운다.
 - 질문·답·키·토큰은 로그에 남기지 않는다.
 

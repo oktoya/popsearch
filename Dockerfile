@@ -25,14 +25,16 @@ RUN apt-get update \
     && apt-get install -y --no-install-recommends ca-certificates \
     && rm -rf /var/lib/apt/lists/*
 # Claude Code is not in the image: it is Anthropic's software, not ours to redistribute in a
-# public image. start.sh downloads it into the data volume on the first start.
-ENV POPSEARCH_CLAUDE_VERSION=$CLAUDE_CODE_VERSION POPSEARCH_CLAUDE_DIR=/data/claude-code
-ENV PATH=/data/claude-code/$POPSEARCH_CLAUDE_VERSION/bin:$PATH
+# public image. start.sh downloads it into /claude on the first start. compose.yaml puts a volume
+# of its own there, apart from the history in /data, so that other containers can mount it.
+# /claude/current is a link to the version in use, so the path does not change with the version.
+ENV POPSEARCH_CLAUDE_VERSION=$CLAUDE_CODE_VERSION POPSEARCH_CLAUDE_DIR=/claude
+ENV PATH=/claude/current/bin:$PATH
 COPY server/start.sh /app/start.sh
 COPY LICENSE THIRD-PARTY-NOTICES.txt /usr/share/doc/popsearch/
 COPY --from=server /app/server/target/release/popsearch-server /usr/local/bin/popsearch-server
 COPY --from=web /app/dist-web /app/web
-RUN mkdir /data && chown node:node /data
+RUN mkdir /data /claude && chown node:node /data /claude
 ENV DISABLE_AUTOUPDATER=1
 ARG POPSEARCH_REVISION=dev
 ARG POPSEARCH_BUILT=

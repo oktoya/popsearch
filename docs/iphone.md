@@ -186,6 +186,33 @@ SSH에서 이미 실행한 설치라면 먼저 `sudo docker compose down`으로 
 
 그 뒤에는 프로젝트 화면에서 시작·중지하고 로그를 봅니다. 업데이트 버튼은 그대로 동작합니다. 프로젝트의 빌드 버튼은 이제 NAS에서 빌드하지 않고 이미지를 내려받기만 합니다. `compose.yaml`의 `pull_policy` 덕분에 프로젝트의 빌드·시작 버튼은 GHCR의 최신 이미지를 확인해 받습니다.
 
+### 4-5. 다른 컨테이너에서 Claude Code 같이 쓰기 (선택)
+
+Claude Code는 `popsearch-claude`라는 볼륨에 따로 들어 있습니다. NAS의 다른 컨테이너에도 이 볼륨을 연결하면 Claude Code를 또 설치하지 않고 쓸 수 있습니다. 팝써치의 질문 기록은 다른 볼륨에 있어 보이지 않습니다.
+
+먼저 팝써치에서 구독 방식의 답이 한 번 나오는지 확인합니다. 그다음 쓰려는 프로그램의 compose 파일에 아래 내용을 더합니다. `내프로그램`은 그 파일에 있는 서비스 이름으로 바꿉니다.
+
+```yaml
+services:
+  내프로그램:
+    environment:
+      CLAUDE_CODE_OAUTH_TOKEN: ${CLAUDE_CODE_OAUTH_TOKEN}
+      DISABLE_AUTOUPDATER: "1"
+    volumes:
+      - popsearch-claude:/claude:ro
+
+volumes:
+  popsearch-claude:
+    external: true
+```
+
+그 프로그램의 `.env`에 팝써치와 같은 `CLAUDE_CODE_OAUTH_TOKEN`을 넣고, 프로그램이 실행할 명령으로 `/claude/current/bin/claude`를 지정합니다. 이 경로는 Claude Code의 버전이 바뀌어도 그대로입니다.
+
+- 컨테이너가 Debian이나 Ubuntu 계열이어야 합니다. Alpine 이미지(이름에 `alpine`이 들어간 것)에서는 실행되지 않을 수 있습니다. Node.js는 없어도 됩니다.
+- 끝의 `:ro`(읽기 전용)는 빼지 마세요. 다른 프로그램이 Claude Code를 바꾸거나 지우지 못하게 합니다.
+- 구독 사용 한도는 함께 줄어듭니다. 토큰을 새로 만들면 양쪽 `.env`를 모두 바꿉니다.
+- 팝써치를 업데이트하거나 꺼도 다른 프로그램은 계속 쓸 수 있습니다.
+
 ## 5. 아이폰
 
 ### 5-1. 한 번 로그인
@@ -595,7 +622,9 @@ sudo docker compose up -d
 - 특정 버전으로 고정하거나 되돌리려면 `.env`의 `POPSEARCH_TAG`에 태그(예: GitHub 패키지 페이지의 `sha-xxxxxxx`)를 넣고 `sudo docker compose up -d`를 실행합니다.
 - 버튼은 `compose.yaml`을 내려받지 않고, 새 이미지가 없으면 `.env`를 고친 것도 적용하지 않습니다. `compose.yaml`이 바뀌었다면 NAS에서 다시 내려받고(4-1), `.env`를 고쳤다면 그대로 `sudo docker compose up -d`를 실행합니다.
 
-Claude Code는 팝써치와 따로 움직입니다. 2026년 12월 30일 뒤에 만든 이미지부터는 이미지에 들어 있지 않고, 처음 켤 때 정해진 버전을 한 번 받아 Docker 볼륨에 저장합니다. 받는 몇 분 동안은 CLI(구독) 방식의 답만 기다리면 됩니다. 그 뒤로는 팝써치를 업데이트해도 다시 받지 않고, 저절로 새 버전으로 바뀌지도 않습니다. `.env`에 `CLAUDE_CODE_OAUTH_TOKEN`이 없으면 받지 않습니다.
+Claude Code는 팝써치와 따로 움직입니다. 2026년 12월 30일 뒤에 만든 이미지부터는 이미지에 들어 있지 않고, 처음 켤 때 정해진 버전을 한 번 받아 전용 Docker 볼륨(`popsearch-claude`)에 저장합니다. 받는 몇 분 동안은 CLI(구독) 방식의 답만 기다리면 됩니다. 그 뒤로는 팝써치를 업데이트해도 다시 받지 않고, 저절로 새 버전으로 바뀌지도 않습니다. `.env`에 `CLAUDE_CODE_OAUTH_TOKEN`이 없으면 받지 않습니다.
+
+2026년 12월 31일 전에 설치했다면 `compose.yaml`에 이 볼륨이 없습니다. 그대로 두어도 쓸 수 있지만, 업데이트할 때마다 Claude Code를 다시 받게 됩니다. 위의 `curl` 명령으로 `compose.yaml`을 한 번 다시 내려받고 `sudo docker compose up -d`를 실행하세요.
 
 기록과 Claude Code는 Docker 볼륨에 있습니다. `sudo docker compose down -v`는 볼륨까지 지우므로 쓰지 마세요.
 
